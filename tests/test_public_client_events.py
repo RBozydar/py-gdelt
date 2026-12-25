@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import zipfile
+from contextlib import closing
 from datetime import date
 from typing import TYPE_CHECKING
 
@@ -14,7 +16,7 @@ import respx
 from py_gdelt import GDELTClient
 from py_gdelt.config import GDELTSettings
 from py_gdelt.exceptions import APIUnavailableError
-from py_gdelt.filters import DateRange, EventFilter
+from py_gdelt.filters import DateRange, EventFilter, GKGFilter
 from py_gdelt.sources.files import MASTER_FILE_LIST_URL
 
 
@@ -54,6 +56,68 @@ def _event_zip() -> bytes:
             + "\n",
         )
     return output.getvalue()
+
+
+def _gkg_zip() -> bytes:
+    """Build a minimal GKG v2.1 record for exercising the real parser."""
+    values = [""] * 27
+    values[:5] = [
+        "20240101234500-1",
+        "20240101234500",
+        "1",
+        "example.test",
+        "https://example.test/article",
+    ]
+    values[-1] = "<PAGE_TITLE>Example</PAGE_TITLE>"
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("20240101234500.gkg.csv", "\t".join(values))
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("dataset", ["events", "gkg"])
+@pytest.mark.parametrize("finish", ["close", "limit"])
+def test_sync_file_stream_drains_downloads_before_returning(
+    tmp_path: Path, dataset: str, finish: str
+) -> None:
+    """An early exit must cancel and await sibling downloads within the session."""
+    suffix = "export.CSV.zip" if dataset == "events" else "gkg.csv.zip"
+    first, second = [
+        f"https://data.gdeltproject.org/gdeltv2/20240101{slot}.{suffix}"
+        for slot in ("233000", "234500")
+    ]
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def download(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == first:
+            await asyncio.wait_for(started.wait(), timeout=3)
+            return httpx.Response(200, content=_event_zip() if dataset == "events" else _gkg_zip())
+        started.set()
+        try:
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=3)
+        finally:
+            await asyncio.sleep(0)
+            finished.set()
+        pytest.fail("The second download must be cancelled")
+
+    settings = GDELTSettings(cache_dir=tmp_path, max_concurrent_downloads=2)
+    date_range = DateRange(start=date(2024, 1, 1))
+    filter_type = EventFilter if dataset == "events" else GKGFilter
+    query = filter_type(date_range=date_range, include_translated=False)
+    with respx.mock, GDELTClient(settings=settings) as client:
+        respx.get(MASTER_FILE_LIST_URL).respond(text=f"100 hash {first}\n100 hash {second}\n")
+        respx.get(first).mock(side_effect=download)
+        respx.get(second).mock(side_effect=download)
+        endpoint = getattr(client, dataset)
+        if finish == "close":
+            with closing(endpoint.stream_sync(query)) as rows:
+                assert next(rows) is not None
+                assert not finished.is_set()
+        else:
+            assert len(endpoint.query_sync(query, limit=1)) == 1
+        assert finished.is_set()
+        assert not asyncio.all_tasks(client._sync_runner.get_loop())
 
 
 @pytest.mark.asyncio

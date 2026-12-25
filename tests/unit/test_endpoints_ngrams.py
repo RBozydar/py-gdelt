@@ -555,19 +555,12 @@ class TestSyncWrappers:
 
     def test_query_sync(self) -> None:
         """Test query_sync() wrapper."""
-        with patch("asyncio.run") as mock_run:
-            mock_result = MagicMock()
-            mock_run.return_value = mock_result
-
-            endpoint = NGramsEndpoint()
-            filter_obj = NGramsFilter(
-                date_range=DateRange(start=date(2024, 1, 1)),
-            )
-
+        endpoint = NGramsEndpoint()
+        filter_obj = NGramsFilter(date_range=DateRange(start=date(2024, 1, 1)))
+        with patch.object(endpoint, "query", new_callable=AsyncMock) as query:
             result = endpoint.query_sync(filter_obj)
-
-            mock_run.assert_called_once()
-            assert result is mock_result
+            query.assert_awaited_once_with(filter_obj)
+            assert result is query.return_value
 
     def test_stream_sync(self) -> None:
         """Test stream_sync() wrapper yields records."""

@@ -16,6 +16,7 @@ making it easy to test and configure.
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal, Protocol, TypeVar
 
@@ -52,6 +53,27 @@ R = TypeVar("R")
 
 # Error handling policy
 ErrorPolicy = Literal["raise", "warn", "skip"]
+
+
+@asynccontextmanager
+async def closing_stream(stream: AsyncIterator[R]) -> AsyncIterator[AsyncIterator[R]]:
+    """Close the upstream iterator before control returns to a stream's caller.
+
+    An async for loop alone does not close its iterator on early exit. Injected
+    iterators need only support iteration, so the close hook is optional.
+
+    Args:
+        stream: Source of records for this layer.
+
+    Yields:
+        AsyncIterator[R]: The source iterator.
+    """
+    try:
+        yield stream
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            await close()
 
 
 class Parser(Protocol[T_co]):
@@ -209,9 +231,11 @@ class DataFetcher:
         # BigQuery and duplicate them.
         records_emitted = False
         try:
-            async for record in self._fetch_from_files(filter_obj, parser, limit=limit):
-                records_emitted = True
-                yield record
+            files = self._fetch_from_files(filter_obj, parser, limit=limit)
+            async with closing_stream(files):
+                async for record in files:
+                    records_emitted = True
+                    yield record
 
         except RateLimitError as e:
             # Rate limited - fallback to BigQuery if available
@@ -302,19 +326,21 @@ class DataFetcher:
 
         # Download and parse files
         records_yielded = 0
-        async for url, data in self._file.stream_files(urls, raise_on_error=True):
-            # Determine if this is a translated file
-            is_translated = ".translation" in url
+        files = self._file.stream_files(urls, raise_on_error=True)
+        async with closing_stream(files):
+            async for url, data in files:
+                # Determine if this is a translated file
+                is_translated = ".translation" in url
 
-            # Parse the file data
-            try:
-                for record in parser.parse(data, is_translated=is_translated):
-                    yield record
-                    records_yielded += 1
-            except Exception as e:
-                # Error boundary: handle parsing errors according to error policy
-                logger.exception("Failed to parse file %s", url)
-                self._handle_error(e)
+                # Parse the file data
+                try:
+                    for record in parser.parse(data, is_translated=is_translated):
+                        yield record
+                        records_yielded += 1
+                except Exception as e:
+                    # Error boundary: handle parsing errors according to error policy
+                    logger.exception("Failed to parse file %s", url)
+                    self._handle_error(e)
 
         logger.info("Fetched %d records from file source", records_yielded)
 
@@ -403,7 +429,7 @@ class DataFetcher:
             logger.error("Unknown error_policy: %s, raising error", self._error_policy)  # type: ignore[unreachable]
             raise error
 
-    async def fetch_events(
+    def fetch_events(
         self,
         filter_obj: EventFilter,
         *,
@@ -424,8 +450,8 @@ class DataFetcher:
                 When specified, raw dicts are yielded instead of ``_RawEvent``.
             limit: Maximum number of records to return (None for unlimited)
 
-        Yields:
-            _RawEvent: Event instances (or raw dicts when ``columns`` is specified)
+        Returns:
+            An async iterator of Event instances (or raw dicts when ``columns`` is specified)
 
         Raises:
             RateLimitError: If rate limited and fallback not available
@@ -442,11 +468,9 @@ class DataFetcher:
         """
         from py_gdelt.parsers import EventsParser
 
-        parser = EventsParser()
-        async for event in self.fetch(
-            filter_obj, parser, use_bigquery=use_bigquery, columns=columns, limit=limit
-        ):
-            yield event
+        return self.fetch(
+            filter_obj, EventsParser(), use_bigquery=use_bigquery, columns=columns, limit=limit
+        )
 
     async def fetch_mentions(
         self,
@@ -518,7 +542,7 @@ class DataFetcher:
             ):
                 yield _bq_row_to_raw_mention(row)
 
-    async def fetch_gkg(
+    def fetch_gkg(
         self,
         filter_obj: GKGFilter,
         *,
@@ -539,8 +563,8 @@ class DataFetcher:
                 When specified, raw dicts are yielded instead of ``_RawGKG``.
             limit: Maximum number of records to return (None for unlimited)
 
-        Yields:
-            _RawGKG: GKG record instances (or raw dicts when ``columns`` is specified)
+        Returns:
+            An async iterator of GKG record instances (or raw dicts when ``columns`` is specified)
 
         Raises:
             RateLimitError: If rate limited and fallback not available
@@ -557,11 +581,9 @@ class DataFetcher:
         """
         from py_gdelt.parsers import GKGParser
 
-        parser = GKGParser()
-        async for gkg in self.fetch(
-            filter_obj, parser, use_bigquery=use_bigquery, columns=columns, limit=limit
-        ):
-            yield gkg
+        return self.fetch(
+            filter_obj, GKGParser(), use_bigquery=use_bigquery, columns=columns, limit=limit
+        )
 
     async def fetch_ngrams(
         self,

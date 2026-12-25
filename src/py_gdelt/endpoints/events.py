@@ -43,7 +43,6 @@ Example:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -322,6 +321,8 @@ class EventsEndpoint(EventsAnalyticsMixin):
             ...     count += 1
             >>> print(f"Streamed {count} unique events")
         """
+        from py_gdelt.sources.fetcher import closing_stream
+
         if limit == 0:
             return
 
@@ -338,30 +339,31 @@ class EventsEndpoint(EventsAnalyticsMixin):
 
         # Convert _RawEvent to Event at yield boundary
         count = 0
-        async for raw_event in raw_events:
-            if columns is not None:
-                # Column projection: yield raw dict directly
-                yield raw_event  # type: ignore[misc]
-                count += 1
-            else:
-                record = Event.from_raw(raw_event)
+        async with closing_stream(raw_events):
+            async for raw_event in raw_events:
+                if columns is not None:
+                    # Column projection: yield raw dict directly
+                    yield raw_event  # type: ignore[misc]
+                    count += 1
+                else:
+                    record = Event.from_raw(raw_event)
 
-                # Apply client-side filtering (file source doesn't filter)
-                if not self._matches_filter(record, filter_obj):
-                    continue
-
-                # Only a matching event can claim a shared URL/date/location key.
-                if deduplicate:
-                    key = get_dedup_key(raw_event, strategy)
-                    if key in seen:
+                    # Apply client-side filtering (file source doesn't filter)
+                    if not self._matches_filter(record, filter_obj):
                         continue
-                    seen.add(key)
 
-                yield record
-                count += 1
+                    # Only a matching event can claim a shared URL/date/location key.
+                    if deduplicate:
+                        key = get_dedup_key(raw_event, strategy)
+                        if key in seen:
+                            continue
+                        seen.add(key)
 
-            if limit is not None and count >= limit:
-                return
+                    yield record
+                    count += 1
+
+                if limit is not None and count >= limit:
+                    return
 
         logger.info("Streamed %d events", count)
 
@@ -378,7 +380,7 @@ class EventsEndpoint(EventsAnalyticsMixin):
         """Synchronous wrapper for query().
 
         This is a convenience method that runs the async query() method
-        in a new event loop. Prefer using the async version when possible.
+        on the session loop or a temporary standalone loop. Prefer using the async version when possible.
 
         Args:
             filter_obj: Event filter with date range and query parameters
@@ -408,15 +410,14 @@ class EventsEndpoint(EventsAnalyticsMixin):
             >>> for event in result:
             ...     print(event.global_event_id)
         """
-        return asyncio.run(
-            self.query(
-                filter_obj,
-                deduplicate=deduplicate,
-                dedupe_strategy=dedupe_strategy,
-                use_bigquery=use_bigquery,
-                columns=columns,
-                limit=limit,
-            ),
+        return self._run_sync(
+            self.query,
+            filter_obj,
+            deduplicate=deduplicate,
+            dedupe_strategy=dedupe_strategy,
+            use_bigquery=use_bigquery,
+            columns=columns,
+            limit=limit,
         )
 
     def stream_sync(
@@ -435,8 +436,7 @@ class EventsEndpoint(EventsAnalyticsMixin):
         It internally manages the event loop and yields events one at a time,
         providing true streaming behavior with memory efficiency.
 
-        Note: This creates a new event loop for each iteration, which has some overhead.
-        For better performance, use the async stream() method directly if possible.
+        Synchronous clients reuse their session loop for the whole stream.
 
         Args:
             filter_obj: Event filter with date range and query parameters
@@ -447,9 +447,8 @@ class EventsEndpoint(EventsAnalyticsMixin):
                 When specified, raw dicts are yielded instead of Event models.
             limit: Maximum number of events to yield (None for unlimited)
 
-        Returns:
-            Iterator that yields Event instances (or raw dicts when ``columns``
-            is specified)
+        Yields:
+            Event: Individual records, or projected dictionaries with ``columns``.
 
         Raises:
             RateLimitError: If rate limited and fallback not available
@@ -465,32 +464,16 @@ class EventsEndpoint(EventsAnalyticsMixin):
             >>> for event in endpoint.stream_sync(filter_obj, deduplicate=True):
             ...     print(event.global_event_id)
         """
-
-        async def _async_generator() -> AsyncIterator[Event]:
-            """Internal async generator for sync wrapper."""
-            async for event in self.stream(
+        yield from self._stream_sync(
+            self.stream(
                 filter_obj,
                 deduplicate=deduplicate,
                 dedupe_strategy=dedupe_strategy,
                 use_bigquery=use_bigquery,
                 columns=columns,
                 limit=limit,
-            ):
-                yield event
-
-        # Run async generator and yield results synchronously
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            async_gen = _async_generator()
-            while True:
-                try:
-                    event = loop.run_until_complete(async_gen.__anext__())
-                    yield event
-                except StopAsyncIteration:
-                    break
-        finally:
-            loop.close()
+            )
+        )
 
     async def aggregate(
         self,
@@ -591,15 +574,14 @@ class EventsEndpoint(EventsAnalyticsMixin):
             ...     limit=10,
             ... )
         """
-        return asyncio.run(
-            self.aggregate(
-                filter_obj,
-                group_by=group_by,
-                aggregations=aggregations,
-                order_by=order_by,
-                ascending=ascending,
-                limit=limit,
-            ),
+        return self._run_sync(
+            self.aggregate,
+            filter_obj,
+            group_by=group_by,
+            aggregations=aggregations,
+            order_by=order_by,
+            ascending=ascending,
+            limit=limit,
         )
 
     async def estimate(
@@ -674,13 +656,7 @@ class EventsEndpoint(EventsAnalyticsMixin):
             >>> estimate = endpoint.estimate_sync(filter_obj, limit=1000)
             >>> print(f"Would scan {estimate.bytes_processed} bytes")
         """
-        return asyncio.run(
-            self.estimate(
-                filter_obj,
-                columns=columns,
-                limit=limit,
-            ),
-        )
+        return self._run_sync(self.estimate, filter_obj, columns=columns, limit=limit)
 
     async def _build_url(self, **kwargs: Any) -> str:
         """Build URL for events endpoint.

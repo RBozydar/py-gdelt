@@ -6,7 +6,6 @@ Television News Archive. Data has a 48-hour embargo before becoming available.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import warnings
 from datetime import UTC, datetime, timedelta
@@ -14,6 +13,7 @@ from typing import TYPE_CHECKING, Final
 
 from pydantic import ValidationError
 
+from py_gdelt._sync import SyncEndpoint
 from py_gdelt.config import GDELTSettings
 from py_gdelt.models.common import FetchResult
 from py_gdelt.models.gkg import TVGKGRecord
@@ -40,7 +40,7 @@ TV_GKG_BASE_URL: Final[str] = "https://data.gdeltproject.org/gdeltv2_iatelevisio
 EMBARGO_HOURS: Final[int] = 48
 
 
-class TVGKGEndpoint:
+class TVGKGEndpoint(SyncEndpoint):
     """Endpoint for TV-GKG (Television Global Knowledge Graph) data.
 
     TV-GKG provides GKG 2.0 annotations over TV closed captions from the
@@ -321,7 +321,7 @@ class TVGKGEndpoint:
     def query_sync(self, filter_obj: TVGKGFilter) -> FetchResult[TVGKGRecord]:
         """Synchronous wrapper for query().
 
-        Runs the async query() method in a new event loop. This is a convenience
+        Runs the async query() method on the session loop or a temporary standalone loop. This is a convenience
         method for synchronous code, but async methods are preferred when possible.
 
         Args:
@@ -344,7 +344,7 @@ class TVGKGEndpoint:
             >>> result = endpoint.query_sync(filter_obj)
             >>> print(f"Found {len(result)} records")
         """
-        return asyncio.run(self.query(filter_obj))
+        return self._run_sync(self.query, filter_obj)
 
     def stream_sync(self, filter_obj: TVGKGFilter) -> Iterator[TVGKGRecord]:
         """Synchronous wrapper for stream().
@@ -367,8 +367,7 @@ class TVGKGEndpoint:
         Note:
             This method cannot be called from within an async context (e.g., inside
             an async function or running event loop). Doing so will raise RuntimeError.
-            Use the async stream() method instead. This method creates its own event
-            loop internally.
+            Use the async stream() method instead.
 
         Example:
             >>> from datetime import date
@@ -380,41 +379,12 @@ class TVGKGEndpoint:
             >>> for record in endpoint.stream_sync(filter_obj):
             ...     print(f"{record.gkg_record_id}: {record.themes}")
         """
-        # Manual event loop management is required for async generators.
-        # Unlike query_sync() which uses asyncio.run() for a single coroutine,
-        # stream_sync() must iterate through an async generator step-by-step.
-        # asyncio.run() cannot handle async generators - it expects a coroutine
-        # that returns a value, not one that yields multiple values.
-
-        # Check if we're already in an async context - this would cause issues
-        try:
-            asyncio.get_running_loop()
-            has_running_loop = True
-        except RuntimeError:
-            has_running_loop = False
-
-        if has_running_loop:
-            msg = "stream_sync() cannot be called from a running event loop. Use stream() instead."
-            raise RuntimeError(msg)
-
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            # Run the async generator and yield results
-            async_gen = self.stream(filter_obj)
-            while True:
-                try:
-                    record = loop.run_until_complete(async_gen.__anext__())
-                    yield record
-                except StopAsyncIteration:
-                    break
-        finally:
-            loop.close()
+        yield from self._stream_sync(self.stream(filter_obj))
 
     def get_latest_sync(self) -> list[TVGKGRecord]:
         """Synchronous wrapper for get_latest().
 
-        Runs the async get_latest() method in a new event loop. This is a convenience
+        Runs the async get_latest() method on the session loop or a temporary standalone loop. This is a convenience
         method for synchronous code, but async methods are preferred when possible.
 
         Returns:
@@ -432,4 +402,4 @@ class TVGKGEndpoint:
             >>> if latest:
             ...     print(f"Latest update has {len(latest)} records")
         """
-        return asyncio.run(self.get_latest())
+        return self._run_sync(self.get_latest)
