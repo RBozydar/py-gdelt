@@ -1,6 +1,6 @@
 # Examples Overview
 
-Practical examples demonstrating py-gdelt usage.
+Practical examples demonstrating gdelt-py usage.
 
 ## Python Examples
 

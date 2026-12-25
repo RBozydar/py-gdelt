@@ -47,6 +47,7 @@ bigquery = ["google-cloud-bigquery>=3.0"]
 pandas = ["pandas>=2.0"]
 mcp = ["mcp>=1.30.0,<2"]
 fuzzy = ["rapidfuzz>=3.0"]
+parquet = ["pyarrow>=14.0"]
 dev = [
     "commitizen>=3.0",
     "geonamescache>=2.0",  # For regenerating countries.json (FIPS/ISO mappings)
@@ -345,6 +346,10 @@ disallow_untyped_decorators = false
 
 [[tool.mypy.overrides]]
 module = ["google.cloud.*", "pandas.*", "rapidfuzz.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["pyarrow.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

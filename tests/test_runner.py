@@ -3,15 +3,37 @@
 
 import asyncio
 from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from py_gdelt.sources.files import FileSource
+import httpx
+import respx
+
+from py_gdelt.config import GDELTSettings
+from py_gdelt.sources.files import MASTER_FILE_LIST_URL, FileSource
 
 
-async def test_basic_functionality() -> None:
+@respx.mock
+async def test_basic_functionality(tmp_path: Path) -> None:
     """Test basic FileSource functionality."""
     print("Testing FileSource basic functionality...")
 
-    async with FileSource() as source:
+    respx.get(MASTER_FILE_LIST_URL).mock(
+        return_value=httpx.Response(
+            200,
+            text=(
+                "81628 hash-0000 https://data.gdeltproject.org/gdeltv2/"
+                "20240101000000.export.CSV.zip\n"
+                "81628 hash-0015 https://data.gdeltproject.org/gdeltv2/"
+                "20240101001500.export.CSV.zip\n"
+                "81628 hash-0030 https://data.gdeltproject.org/gdeltv2/"
+                "20240101003000.export.CSV.zip\n"
+            ),
+        ),
+    )
+
+    settings = GDELTSettings(cache_dir=tmp_path)
+    async with FileSource(settings=settings) as source:
         print("✓ FileSource initialized successfully")
 
         # Test URL generation
@@ -21,6 +43,7 @@ async def test_basic_functionality() -> None:
             file_type="export",
         )
         print(f"✓ Generated {len(urls)} URLs for date range")
+        assert len(urls) == 3
         print(f"  First URL: {urls[0]}")
 
         # Test date extraction
@@ -31,4 +54,5 @@ async def test_basic_functionality() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(test_basic_functionality())
+    with TemporaryDirectory() as cache_dir:
+        asyncio.run(test_basic_functionality(Path(cache_dir)))

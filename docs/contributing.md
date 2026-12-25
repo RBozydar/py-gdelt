@@ -6,37 +6,44 @@ Contributions to py-gdelt are welcome!
 
 ```bash
 # Clone repository
-git clone https://github.com/rbwasilewski/py-gdelt.git
+git clone https://github.com/RBozydar/py-gdelt.git
 cd py-gdelt
 
 # Install development dependencies
-pip install -e ".[dev,bigquery,pandas]"
+uv sync --all-extras
+
+# Install pre-commit hooks
+uv run pre-commit install --install-hooks
 ```
 
 ## Running Tests
 
 ```bash
-# Unit tests
-pytest tests/
+# All CI checks (lint + typecheck + coverage)
+make ci
+
+# Unit and integration tests
+make test
+make integration
 
 # Integration tests (requires live API access)
-pytest tests/integration/ -m integration
-
-# With coverage
-pytest --cov=py_gdelt tests/
+uv run pytest tests/integration/ -m integration
 ```
 
 ## Code Quality
 
 ```bash
 # Linting
-ruff check .
+make lint
 
 # Type checking
-mypy .
+make typecheck
 
 # Format code
-ruff format .
+make fmt
+
+# Docstring coverage
+make doc-coverage
 ```
 
 ## Guidelines

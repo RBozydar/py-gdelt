@@ -15,7 +15,7 @@ These notebooks provide hands-on, interactive examples of the py-gdelt library:
 ### Install Jupyter
 
 ```bash
-pip install py-gdelt jupyter
+pip install gdelt-py jupyter
 ```
 
 ### Optional Dependencies for Visualization
@@ -60,7 +60,7 @@ with GDELTClient() as client:
 Some notebooks include BigQuery examples that require:
 
 1. Google Cloud credentials configured
-2. BigQuery dependencies installed: `pip install py-gdelt[bigquery]`
+2. BigQuery dependencies installed: `pip install gdelt-py[bigquery]`
 
 These sections are marked and can be skipped if you don't have BigQuery access.
 

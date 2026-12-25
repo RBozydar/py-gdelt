@@ -13,7 +13,7 @@ A comprehensive Python client library for the [GDELT](https://www.gdeltproject.o
 
 - **Unified Interface**: Single client covering all 6 REST APIs, 3 database tables, and NGrams dataset
 - **Version Normalization**: Transparent handling of GDELT v1/v2 differences with normalized output
-- **Resilience**: Automatic fallback to BigQuery when APIs fail or rate limit
+- **Resilience**: Optional BigQuery fallback for Events and GKG file queries
 - **Modern Python**: 3.11+, Async-first, Pydantic models, type hints throughout
 - **Streaming**: Generator-based iteration for large datasets with memory efficiency
 - **Developer Experience**: Clear errors, progress indicators, comprehensive lookups
@@ -25,65 +25,53 @@ A comprehensive Python client library for the [GDELT](https://www.gdeltproject.o
 pip install gdelt-py
 
 # With BigQuery support
-pip install gdelt-py[bigquery]
+pip install 'gdelt-py[bigquery]'
 
-# With all optional dependencies
-pip install gdelt-py[bigquery,pandas]
+# With BigQuery, pandas and Parquet export
+pip install 'gdelt-py[bigquery,pandas,parquet]'
 ```
 
 ## Quick Start
 
+This script shows up to ten events from yesterday’s original-language files whose first actor is affiliated with the United States. The first request downloads the file index. Later requests can use the local cache.
+
 ```python
+import asyncio
+from datetime import date, timedelta
 from py_gdelt import GDELTClient
 from py_gdelt.filters import DateRange, EventFilter
-from datetime import date, timedelta
 
-async with GDELTClient() as client:
-    # Query recent events
-    yesterday = date.today() - timedelta(days=1)
-    event_filter = EventFilter(
-        date_range=DateRange(start=yesterday, end=yesterday),
-        actor1_country="USA",
-    )
 
-    result = await client.events.query(event_filter)
-    print(f"Found {len(result)} events")
+async def main():
+    async with GDELTClient() as client:
+        # Query yesterday's events
+        yesterday = date.today() - timedelta(days=1)
 
-    # Query Visual GKG (image analysis)
-    from py_gdelt.filters import VGKGFilter
+        event_filter = EventFilter(
+            date_range=DateRange(start=yesterday, end=yesterday),
+            actor1_country="USA",
+            include_translated=False,
+        )
 
-    vgkg_filter = VGKGFilter(
-        date_range=DateRange(start=yesterday),
-        domain="cnn.com",
-    )
-    images = await client.vgkg.query(vgkg_filter)
+        result = await client.events.query(event_filter, limit=10)
+        print(f"Showing {len(result)} events")
 
-    # Query TV NGrams (word frequencies from TV)
-    from py_gdelt.filters import BroadcastNGramsFilter
+        if result:
+            event = result.data[0]
+            print(f"First event: {event.global_event_id}")
 
-    tv_filter = BroadcastNGramsFilter(
-        date_range=DateRange(start=yesterday),
-        station="CNN",
-        ngram_size=1,
-    )
-    ngrams = await client.tv_ngrams.query(tv_filter)
 
-    # Query Graph Datasets (quotes, entities, frontpage links)
-    from py_gdelt.filters import GQGFilter, GEGFilter
-
-    gqg_filter = GQGFilter(date_range=DateRange(start=yesterday))
-    quotes = await client.graphs.query_gqg(gqg_filter)
-
-    geg_filter = GEGFilter(date_range=DateRange(start=yesterday))
-    async for entity in client.graphs.stream_geg(geg_filter):
-        print(f"{entity.name}: {entity.entity_type}")
+if __name__ == "__main__":
+    asyncio.run(main())
 ```
+
+For time series and comparisons, see [BigQuery analytics](https://rbozydar.github.io/py-gdelt/user-guide/events/#analytics-bigquery). The [Parquet example](https://github.com/RBozydar/py-gdelt/blob/main/examples/parquet_export.py) converts downloaded files for offline analysis.
 
 ## Data Sources Covered
 
 ### File-Based Endpoints
 - **Events** - Structured event data (who did what to whom, when, where)
-- **Mentions** - Article mentions of events over time
+- **Mentions** - Event lookups via BigQuery, bulk downloads via FileSource
 - **GKG** - Global Knowledge Graph (themes, entities, tone, quotations)
 - **NGrams** - Word and phrase occurrences in articles (Jan 2020+)
 - **VGKG** - Visual GKG (image annotations via Cloud Vision API)
@@ -165,7 +153,7 @@ Synchronous wrappers are available for compatibility:
 
 ```python
 with GDELTClient() as client:
-    articles = client.doc.query_sync(doc_filter)
+    events = client.events.query_sync(event_filter, limit=10)
 ```
 
 ### Streaming for Efficiency
@@ -183,7 +171,7 @@ async with GDELTClient() as client:
 Pydantic models throughout with full type hints:
 
 ```python
-event: Event = result[0]
+event: Event = result.data[0]
 assert event.goldstein_scale  # Type-checked
 ```
 

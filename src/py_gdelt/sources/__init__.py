@@ -8,19 +8,36 @@ This package provides different sources for fetching GDELT data:
 
 from typing import TYPE_CHECKING
 
+from py_gdelt.sources.aggregation import (
+    AggFunc,
+    Aggregation,
+    AggregationResult,
+    GKGUnnestField,
+)
+from py_gdelt.sources.columns import EventColumns, GKGColumns, MentionColumns
 from py_gdelt.sources.fetcher import DataFetcher, ErrorPolicy, Parser
 from py_gdelt.sources.files import FileSource
+from py_gdelt.sources.metadata import QueryEstimate, QueryMetadata
 
 
 if TYPE_CHECKING:
     from py_gdelt.sources.bigquery import BigQuerySource
 
 __all__ = [
+    "AggFunc",
+    "Aggregation",
+    "AggregationResult",
     "BigQuerySource",
     "DataFetcher",
     "ErrorPolicy",
+    "EventColumns",
     "FileSource",
+    "GKGColumns",
+    "GKGUnnestField",
+    "MentionColumns",
     "Parser",
+    "QueryEstimate",
+    "QueryMetadata",
 ]
 
 

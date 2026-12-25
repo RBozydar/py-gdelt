@@ -126,7 +126,7 @@ async with GDELTClient() as client:
 
 For BigQuery examples, you need to:
 
-1. Install BigQuery dependencies: `pip install py-gdelt[bigquery]`
+1. Install BigQuery dependencies: `pip install gdelt-py[bigquery]`
 2. Set up Google Cloud credentials:
    ```bash
    export GOOGLE_APPLICATION_CREDENTIALS="/path/to/credentials.json"
