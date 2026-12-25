@@ -15,7 +15,7 @@ dependencies = [
     "tqdm>=4.67.1",
     "defusedxml>=0.7.1",
     "anyio>=4.14.2",
-    "urllib3>=2.6.3",
+    "urllib3>=2.8.0",
 ]
 keywords = ["gdelt", "news", "events", "data-science", "api"]
 classifiers = [
@@ -45,7 +45,7 @@ module-name = "py_gdelt"
 [project.optional-dependencies]
 bigquery = ["google-cloud-bigquery>=3.0"]
 pandas = ["pandas>=2.0"]
-mcp = ["mcp>=1.28.1"]
+mcp = ["mcp>=1.30.0,<2"]
 fuzzy = ["rapidfuzz>=3.0"]
 dev = [
     "commitizen>=3.0",
@@ -69,7 +69,9 @@ docs = [
     "mkdocs>=1.5",
     "mkdocs-material>=9.7.7",
     "mkdocstrings[python]>=0.24",
-    "mkdocs-llmstxt>=0.2.0",
+    # The llms.txt plugin needs Beautiful Soup and patched Soup Sieve (Python 3.11.5+).
+    "mkdocs-llmstxt>=0.2.0; python_full_version >= '3.11.5'",
+    "soupsieve>=4.0.0; python_full_version >= '3.11.5'",
 ]
 
 [tool.ruff]
