@@ -7,6 +7,7 @@ async interfaces to GDELT data sources.
 
 from py_gdelt.endpoints.base import BaseEndpoint
 from py_gdelt.endpoints.context import (
+    ContextArticle,
     ContextEndpoint,
     ContextEntity,
     ContextResult,
@@ -45,6 +46,7 @@ from py_gdelt.endpoints.vgkg import VGKGEndpoint
 __all__ = [
     "BaseEndpoint",
     "ChannelInfo",
+    "ContextArticle",
     "ContextEndpoint",
     "ContextEntity",
     "ContextResult",

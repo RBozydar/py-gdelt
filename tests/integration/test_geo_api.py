@@ -1,91 +1,40 @@
-"""Integration tests for GEO 2.0 API."""
+"""Live availability and response contract for the GEO 2.0 API."""
 
+import httpx
 import pytest
 
 from py_gdelt import GDELTClient
+from py_gdelt.exceptions import APIUnavailableError
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.timeout(60)
 async def test_geo_search_returns_points(gdelt_client: GDELTClient) -> None:
-    """Test that GEO search returns geographic points."""
-    result = await gdelt_client.geo.search(
-        "earthquake",
-        timespan="7d",
-        max_points=20,
-    )
+    """Report the upstream route outage separately from invalid GEO responses."""
+    try:
+        result = await gdelt_client.geo.search("earthquake", timespan="7d", max_points=20)
 
-    assert hasattr(result, "points")
-    assert isinstance(result.points, list)
+        assert 0 < len(result.points) <= 20, "Expected GEO points for a week of earthquake coverage"
+        for point in result.points:
+            assert -90 <= point.lat <= 90
+            assert -180 <= point.lon <= 180
+            assert point.count > 0
 
-    if not result.points:
-        pytest.skip("No points returned - API may be temporarily unavailable")
+        geojson = await gdelt_client.geo.to_geojson("earthquake", timespan="7d", max_points=20)
+    except APIUnavailableError as exc:
+        cause = exc.__cause__
+        while cause is not None:
+            if (
+                isinstance(cause, httpx.HTTPStatusError)
+                and cause.response.status_code == 404
+                and str(cause.request.url.copy_with(query=None))
+                == "https://api.gdeltproject.org/api/v2/geo/geo"
+            ):
+                pytest.xfail("Upstream GDELT GEO 2.0 route unavailable (HTTP 404)")
+            cause = cause.__cause__
+        raise
 
-    point = result.points[0]
-    assert hasattr(point, "lat"), "Point should have lat"
-    assert hasattr(point, "lon"), "Point should have lon"
-    assert -90 <= point.lat <= 90, f"Latitude {point.lat} out of range"
-    assert -180 <= point.lon <= 180, f"Longitude {point.lon} out of range"
-
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-@pytest.mark.timeout(60)
-async def test_geo_geojson_format(gdelt_client: GDELTClient) -> None:
-    """Test GeoJSON output format."""
-    geojson = await gdelt_client.geo.to_geojson(
-        "flood",
-        timespan="7d",
-    )
-
-    # Verify GeoJSON structure
-    assert isinstance(geojson, dict)
-
-    if "features" not in geojson or not geojson["features"]:
-        pytest.skip("No GeoJSON features returned")
-
-    assert isinstance(geojson["features"], list)
-    assert len(geojson["features"]) > 0, "Expected at least one feature"
-
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-@pytest.mark.timeout(60)
-async def test_geo_search_with_max_points(gdelt_client: GDELTClient) -> None:
-    """Test max_points parameter."""
-    max_points = 10
-
-    result = await gdelt_client.geo.search(
-        "climate",
-        timespan="24h",
-        max_points=max_points,
-    )
-
-    # Result may have fewer than max_points, but never more
-    assert len(result.points) <= max_points
-
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-@pytest.mark.timeout(60)
-async def test_geo_point_attributes(gdelt_client: GDELTClient) -> None:
-    """Test that geographic points have expected attributes."""
-    result = await gdelt_client.geo.search(
-        "protest",
-        timespan="7d",
-        max_points=5,
-    )
-
-    if not result.points:
-        pytest.skip("No points returned for attribute test")
-
-    point = result.points[0]
-    # Verify required attributes
-    assert hasattr(point, "lat"), "Point should have lat"
-    assert hasattr(point, "lon"), "Point should have lon"
-    assert hasattr(point, "count"), "Point should have count"
-    # Name may be None for some points
-    assert hasattr(point, "name"), "Point should have name attribute"
-    # Count should be positive
-    assert point.count > 0, f"Expected positive count, got {point.count}"
+    assert geojson["type"] == "FeatureCollection"
+    assert 0 < len(geojson["features"]) <= 20
+    assert geojson["features"][0]["geometry"]["type"] == "Point"

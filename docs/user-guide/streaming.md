@@ -33,17 +33,16 @@ async with GDELTClient() as client:
 
 ## Filtering While Streaming
 
-Apply additional filters during streaming:
+Pass filters into the stream so only matching events count toward the limit. Use a root code for all types of protest and an actor code for affiliation.
 
 ```python
-us_protest_count = 0
-
-async for event in client.events.stream(event_filter):
-    # Filter in-stream
-    if event.event_code == "14":  # Protest
-        if hasattr(event, "actor1") and event.actor1:
-            if hasattr(event.actor1, "country_code") and event.actor1.country_code == "US":
-                us_protest_count += 1
+protests = EventFilter(
+    date_range=event_filter.date_range,
+    actor1_country="USA",
+    event_root_code="14",
+)
+async for event in client.events.stream(protests, limit=100):
+    print(event.global_event_id)
 ```
 
 ## Early Exit
@@ -51,11 +50,18 @@ async for event in client.events.stream(event_filter):
 Stop processing when you have enough data:
 
 ```python
-count = 0
-async for event in client.events.stream(event_filter):
-    count += 1
-    if count >= 1000:
-        break  # Stop after 1000 events
+async for event in client.events.stream(event_filter, limit=1000):
+    process(event)
+```
+
+For several batches from the same iterator, wrap it in `ResultStream`. Each call to `take()` leaves the next record available.
+
+```python
+from py_gdelt.utils.streaming import ResultStream
+
+rows = ResultStream(client.events.stream(event_filter, limit=20))
+first_batch = await rows.take(10)
+second_batch = await rows.take(10)
 ```
 
 ## Batching

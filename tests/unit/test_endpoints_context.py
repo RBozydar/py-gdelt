@@ -6,6 +6,7 @@ import httpx
 import pytest
 import respx
 
+from py_gdelt import GDELTClient
 from py_gdelt.endpoints.context import (
     ContextEndpoint,
     ContextEntity,
@@ -13,6 +14,7 @@ from py_gdelt.endpoints.context import (
     ContextTheme,
     ContextTone,
 )
+from py_gdelt.exceptions import APIError
 
 
 # Parameter Building Tests
@@ -367,3 +369,91 @@ async def test_context_manager() -> None:
 def test_base_url_attribute() -> None:
     """Test BASE_URL class attribute is set correctly."""
     assert ContextEndpoint.BASE_URL == "https://api.gdeltproject.org/api/v2/context/context"
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_context_public_artlist_contract() -> None:
+    """Preserve ArtList snippets, quote flags and article metadata."""
+    match = {
+        "url": "https://news.example/1",
+        "title": "Field report",
+        "domain": "news.example",
+        "language": "ENGLISH",
+        "seendate": "20261225T003118Z",
+        "socialimage": "https://news.example/photo.jpg",
+        "isquote": 1,
+        "sentence": "The bridge reopened.",
+        "context": "Repairs ended. The bridge reopened. Traffic returned.",
+    }
+    route = respx.get(ContextEndpoint.BASE_URL).mock(
+        return_value=httpx.Response(200, json={"articles": [match, {**match, "isquote": 0}]}),
+    )
+
+    async with GDELTClient() as client:
+        articles = await client.context.search("bridge", timespan="24h", max_results=1)
+        assert dict(route.calls.last.request.url.params) == {
+            "query": "bridge",
+            "timespan": "24h",
+            "format": "json",
+            "mode": "artlist",
+            "maxrecords": "1",
+        }
+        assert len(articles) == 1
+        article = articles[0]
+        assert article.sentence == match["sentence"]
+        assert article.context == match["context"]
+        assert article.is_quote is True
+        assert article.url == match["url"]
+        assert article.seendate == match["seendate"]
+        assert article.socialimage == match["socialimage"]
+        assert article.is_english
+
+        result = await client.context.analyze("bridge")
+        assert result.article_count == len(result.articles) == 2
+        assert result.articles[1].is_quote is False
+        assert not result.themes
+        assert not result.entities
+        assert result.tone is None
+
+
+@respx.mock
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_results", [0, 201])
+async def test_context_rejects_bad_limits(max_results: int) -> None:
+    """Reject unsupported limits without contacting GDELT."""
+    async with ContextEndpoint() as ctx:
+        with pytest.raises(ValueError, match="max_results"):
+            await ctx.search("bridge", max_results=max_results)
+
+
+@respx.mock
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "data",
+    [
+        [],
+        {"error": "Unsupported query"},
+        {"message": "Unsupported query"},
+        {"articles": None},
+        {"articles": [{"sentence": "Missing source URL."}]},
+    ],
+)
+async def test_context_rejects_invalid_artlist(data: object) -> None:
+    """Invalid responses must not silently produce a successful empty search."""
+    respx.get(ContextEndpoint.BASE_URL).mock(return_value=httpx.Response(200, json=data))
+    async with ContextEndpoint() as ctx:
+        with pytest.raises(APIError):
+            await ctx.search("bridge")
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_context_surfaces_invalid_timespan() -> None:
+    """GDELT returns plain text with HTTP 200 for oversized windows."""
+    respx.get(ContextEndpoint.BASE_URL).mock(
+        return_value=httpx.Response(200, text="The TIMESPAN is too large."),
+    )
+    async with ContextEndpoint() as ctx:
+        with pytest.raises(APIError, match="TIMESPAN is too large"):
+            await ctx.search("bridge", timespan="7d")

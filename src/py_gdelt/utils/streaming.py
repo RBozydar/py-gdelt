@@ -56,16 +56,16 @@ class ResultStream(Generic[T]):
 
     async def to_list(self) -> list[T]:
         """
-        Materialize all items into a list.
+        Materialize the remaining items into a list.
 
         Warning: This loads all items into memory. For large datasets,
         prefer streaming iteration.
 
         Returns:
-            List of all items from the stream.
+            List of all remaining items from the stream.
 
         Raises:
-            RuntimeError: If stream has already been partially consumed.
+            RuntimeError: If the stream has already reported exhaustion.
         """
         if self._exhausted:
             msg = "Stream has been exhausted"
@@ -143,18 +143,17 @@ class ResultStream(Generic[T]):
         Take up to n items from the stream.
 
         Args:
-            n: Maximum number of items to take.
+            n: Maximum number of items to take. Nonpositive limits consume nothing.
 
         Returns:
             List of up to n items.
         """
         items: list[T] = []
-        count = 0
-        async for item in self:
-            if count >= n:
+        for _ in range(n):
+            try:
+                items.append(await anext(self))
+            except StopAsyncIteration:
                 break
-            items.append(item)
-            count += 1
         return items
 
     async def count(self) -> int:
@@ -173,7 +172,7 @@ class ResultStream(Generic[T]):
 
     @property
     def exhausted(self) -> bool:
-        """Check if stream has been fully consumed."""
+        """Check whether the iterator has reported exhaustion."""
         return self._exhausted
 
 

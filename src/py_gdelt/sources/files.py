@@ -212,7 +212,8 @@ class FileSource:
         For core file types (export, mentions, gkg), filters the GDELT master
         file list to return only URLs whose embedded timestamp falls within the
         requested range. For graph and ngrams types, generates URLs from
-        deterministic naming patterns.
+        deterministic naming patterns. Naive bounds are interpreted as UTC,
+        and timezone-aware bounds are converted to UTC.
 
         Args:
             start_date: Start of date range (inclusive).
@@ -226,6 +227,10 @@ class FileSource:
         Raises:
             ValueError: If date range is invalid or file_type unknown.
         """
+        # Compare and format all timestamps in the same UTC wall time used
+        # by the filenames, including when the supplied bounds use different zones.
+        start_date = parse_gdelt_datetime(start_date).replace(tzinfo=None)
+        end_date = parse_gdelt_datetime(end_date).replace(tzinfo=None)
         if start_date > end_date:
             err_msg = f"start_date ({start_date}) must be <= end_date ({end_date})"
             raise ValueError(err_msg)
@@ -716,8 +721,6 @@ class FileSource:
             file_date = self._extract_date_from_url(url)
             if file_date is None:
                 continue
-            # _extract_date_from_url returns UTC-aware datetimes;
-            # compare naive since callers pass naive datetimes
             cmp_date = file_date.replace(tzinfo=None)
             if start_date <= cmp_date <= end_date:
                 matched.append((cmp_date, url))

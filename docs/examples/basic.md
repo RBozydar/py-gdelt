@@ -36,15 +36,8 @@ async with GDELTClient() as client:
     articles = await client.doc.query(doc_filter)
 ```
 
-## Geographic Search
+## Article locations
 
-```python
-async with GDELTClient() as client:
-    result = await client.geo.search(
-        "earthquake",
-        timespan="7d",
-        max_points=20,
-    )
-```
+The upstream GEO route currently returns HTTP 404. The [GKG example](../getting-started/quickstart.md#article-locations) shows how to retrieve coordinates from recent documents.
 
 See complete examples in `examples/` directory.

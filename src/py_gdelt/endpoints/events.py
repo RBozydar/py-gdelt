@@ -51,12 +51,7 @@ from py_gdelt.analytics._events_mixin import EventsAnalyticsMixin
 from py_gdelt.lookups.countries import Countries
 from py_gdelt.models.common import FetchResult
 from py_gdelt.models.events import Event
-from py_gdelt.utils.dedup import (
-    DedupeStrategy,
-)
-from py_gdelt.utils.dedup import (
-    deduplicate_async as apply_dedup_async,
-)
+from py_gdelt.utils.dedup import DedupeStrategy, get_dedup_key
 
 
 if TYPE_CHECKING:
@@ -260,10 +255,6 @@ class EventsEndpoint(EventsAnalyticsMixin):
                 raw_rows = raw_rows[:limit]
             return FetchResult(data=raw_rows)  # type: ignore[arg-type]
 
-        # Default dedupe strategy
-        if deduplicate and dedupe_strategy is None:
-            dedupe_strategy = DedupeStrategy.URL_DATE_LOCATION
-
         # Stream conversion and filtering so a small limit can stop file downloads early.
         events = [
             event
@@ -294,8 +285,8 @@ class EventsEndpoint(EventsAnalyticsMixin):
         """Stream GDELT Events with memory-efficient iteration.
 
         This is a streaming method that yields events one at a time, making it
-        suitable for large datasets. Memory usage is constant regardless of
-        result size.
+        suitable for large datasets. Deduplication retains one key per
+        distinct matching event.
 
         Files are always tried first (free, no credentials), with automatic fallback
         to BigQuery on rate limit/error if credentials are configured.
@@ -334,9 +325,8 @@ class EventsEndpoint(EventsAnalyticsMixin):
         if limit == 0:
             return
 
-        # Default dedupe strategy
-        if deduplicate and dedupe_strategy is None:
-            dedupe_strategy = DedupeStrategy.URL_DATE_LOCATION
+        strategy = dedupe_strategy or DedupeStrategy.URL_DATE_LOCATION
+        seen: set[tuple[str, ...]] = set()
 
         # Fetch raw events from DataFetcher
         raw_events = self._fetcher.fetch_events(
@@ -345,11 +335,6 @@ class EventsEndpoint(EventsAnalyticsMixin):
             columns=columns,
             limit=limit,
         )
-
-        # Apply deduplication if requested
-        if deduplicate and dedupe_strategy is not None:
-            logger.debug("Applying deduplication (strategy=%s)", dedupe_strategy)
-            raw_events = apply_dedup_async(raw_events, dedupe_strategy)
 
         # Convert _RawEvent to Event at yield boundary
         count = 0
@@ -364,6 +349,13 @@ class EventsEndpoint(EventsAnalyticsMixin):
                 # Apply client-side filtering (file source doesn't filter)
                 if not self._matches_filter(record, filter_obj):
                     continue
+
+                # Only a matching event can claim a shared URL/date/location key.
+                if deduplicate:
+                    key = get_dedup_key(raw_event, strategy)
+                    if key in seen:
+                        continue
+                    seen.add(key)
 
                 yield record
                 count += 1

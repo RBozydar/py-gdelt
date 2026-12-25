@@ -275,6 +275,10 @@ class TestErrorHandling:
                 await endpoint._get("https://api.gdeltproject.org/test")
 
             assert "HTTP 404" in str(exc_info.value)
+            cause = exc_info.value.__cause__
+            assert isinstance(cause, httpx.HTTPStatusError)
+            assert cause.response.status_code == 404
+            assert cause.request.url == "https://api.gdeltproject.org/test"
 
     @respx.mock
     async def test_connection_error_raises_unavailable(self) -> None:

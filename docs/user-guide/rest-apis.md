@@ -38,7 +38,10 @@ for point in timeline.points:
 
 ## GEO 2.0 API - Geographic Search
 
-Find geographic locations mentioned in news:
+!!! warning "GEO is currently unavailable"
+    The [documented GEO URL](https://blog.gdeltproject.org/gdelt-geo-2-0-api-debuts/) returned HTTP 404 in December 2026. Both `search()` and `to_geojson()` raise `APIUnavailableError` on this response. For document-level locations, use [GKG records](../getting-started/quickstart.md#article-locations). They do not reproduce the GEO keyword map.
+
+If service resumes, use the existing client methods to query GEO.
 
 ```python
 async with GDELTClient() as client:
@@ -54,6 +57,8 @@ async with GDELTClient() as client:
 ```
 
 ### Bounding Box Filtering
+
+The client filters the points returned by GEO. The service may already have limited the response, so a bounding box can produce fewer matches than requested.
 
 ```python
 # Europe bounding box
@@ -71,55 +76,30 @@ result = await client.geo.search(
 ```python
 geojson = await client.geo.to_geojson(
     "climate protest",
-    timespan="30d",
+    timespan="24h",
 )
 
 # Use with folium, leaflet, etc.
 ```
 
-## Context 2.0 API - Contextual Analysis
+## Context 2.0 API - Sentence search
 
-Analyze themes, entities, and sentiment:
+The [Context API](https://blog.gdeltproject.org/announcing-the-gdelt-context-2-0-api/) looks for search terms within the same sentence. Use `sentence` for the match and `context` for the surrounding passage.
 
 ```python
 async with GDELTClient() as client:
-    result = await client.context.analyze(
-        "technology",
-        timespan="7d",
+    articles = await client.context.search(
+        "earthquake",
+        timespan="24h",
+        max_results=10,
     )
 
-    print(f"Articles: {result.article_count}")
-
-    # Top themes
-    for theme in result.themes[:10]:
-        print(f"  {theme.theme}: {theme.count}")
-
-    # Top entities
-    for entity in result.entities[:10]:
-        print(f"  {entity.name} ({entity.entity_type}): {entity.count}")
-
-    # Sentiment
-    if result.tone:
-        print(f"Average tone: {result.tone.average_tone}")
+    for article in articles:
+        print(article.title, article.url)
+        print(article.context or article.sentence)
 ```
 
-### Entity Filtering
-
-```python
-# Get people mentioned
-people = await client.context.get_entities(
-    "election",
-    entity_type="PERSON",
-    limit=20,
-)
-
-# Get organizations
-orgs = await client.context.get_entities(
-    "economy",
-    entity_type="ORG",
-    limit=20,
-)
-```
+Existing callers of `analyze()` can read `result.articles` and `result.article_count`. GDELT's article list supplies no aggregate themes, entities or tone. The legacy fields can be empty even when articles match. For theme and entity counts, see [GKG analytics](gkg.md#theme-counting).
 
 ## TV API - Television News
 
@@ -174,7 +154,7 @@ clips = await client.tv_ai.search(
 
 ## Timespan Options
 
-All REST APIs support these timespans:
+The maximum window depends on the endpoint. Context rejects `7d`, so start with `24h`. Examples of timespan syntax include
 - `"15min"` - Last 15 minutes
 - `"30min"` - Last 30 minutes
 - `"1h"` - Last hour

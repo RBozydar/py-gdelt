@@ -3,7 +3,7 @@
 import gzip
 import io
 import zipfile
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -200,6 +200,36 @@ class TestGetMasterFileList:
 
 class TestGetFilesForDateRange:
     """Test file URL generation for date ranges."""
+
+    @pytest.mark.parametrize(
+        "start",
+        [
+            datetime(2024, 1, 1, tzinfo=UTC),
+            datetime(2023, 12, 31, 19, tzinfo=timezone(timedelta(hours=-5))),
+            datetime(2024, 1, 1),
+        ],
+    )
+    async def test_range_bounds_use_utc(self, file_source: FileSource, start: datetime) -> None:
+        """Include both UTC boundaries across dates and timezone offsets."""
+        end = datetime(2024, 1, 1, 2, 15, tzinfo=timezone(timedelta(hours=2)))
+        urls = [
+            f"https://data.gdeltproject.org/gdeltv2/{timestamp}.export.CSV.zip"
+            for timestamp in (
+                "20231231234500",
+                "20240101000000",
+                "20240101001500",
+                "20240101003000",
+            )
+        ]
+        with respx.mock:
+            respx.get(MASTER_FILE_LIST_URL).respond(text="\n".join(urls))
+            assert await file_source.get_files_for_date_range(start, end, "export") == urls[1:3]
+
+        generated = await file_source.get_files_for_date_range(start, end, "ngrams")
+        assert [url.split("/")[-1] for url in generated] == [
+            "20240101000000.webngrams.json.gz",
+            "20240101001500.webngrams.json.gz",
+        ]
 
     @pytest.mark.asyncio
     async def test_get_files_for_date_range_export(

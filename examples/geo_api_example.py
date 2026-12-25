@@ -12,7 +12,7 @@ Demonstrates:
 import asyncio
 
 from py_gdelt import GDELTClient
-from py_gdelt.exceptions import APIError, RateLimitError
+from py_gdelt.exceptions import APIError, APIUnavailableError, RateLimitError
 
 
 async def search_locations() -> None:
@@ -42,6 +42,8 @@ async def search_locations() -> None:
             print(f"Rate limit exceeded: {e}")
             if e.retry_after:
                 print(f"Please retry after {e.retry_after} seconds")
+        except APIUnavailableError:
+            raise
         except APIError as e:
             print(f"API error searching locations: {e}")
         except Exception as e:
@@ -117,7 +119,11 @@ async def get_geojson_output() -> None:
 
 async def main() -> None:
     """Run all examples."""
-    await search_locations()
+    try:
+        await search_locations()
+    except APIUnavailableError as exc:
+        print(f"Skipping further GEO requests. {exc}")
+        return
     await search_with_bounding_box()
     await get_geojson_output()
 

@@ -94,6 +94,53 @@ class TestGDELTClientAsyncContextManager:
     """Test async context manager lifecycle."""
 
     @pytest.mark.asyncio
+    async def test_reentry_rebinds_endpoints_to_live_resources(self) -> None:
+        """An old endpoint must never leak a closed transport into the next session."""
+        client = GDELTClient()
+        async with client:
+            events, doc, lookups = client.events, client.doc, client.lookups
+            transport = doc._client
+        assert transport.is_closed
+        with pytest.raises(RuntimeError, match="not initialized"):
+            _ = client.events
+        with pytest.raises(RuntimeError, match="not initialized"):
+            _ = client.doc
+
+        async with client:
+            assert client.events is not events
+            assert client.doc is not doc
+            assert client.events._fetcher._file.client is client.doc._client
+            assert not client.doc._client.is_closed
+            assert client.lookups is lookups
+
+    @pytest.mark.asyncio
+    async def test_source_cleanup_failure_still_closes_owned_transport(self) -> None:
+        """A failing source must not leave the client half-open."""
+        client = GDELTClient()
+        with patch("py_gdelt.client.FileSource.__aexit__", side_effect=OSError("close failed")):
+            with pytest.raises(OSError, match="close failed"):
+                async with client:
+                    transport = client.doc._client
+        assert transport.is_closed
+        assert not client._initialized
+        with pytest.raises(RuntimeError, match="not initialized"):
+            _ = client.doc
+
+    @pytest.mark.asyncio
+    async def test_reentry_preserves_injected_transport(self) -> None:
+        """The caller retains ownership of its HTTP client across sessions."""
+        async with httpx.AsyncClient() as transport:
+            client = GDELTClient(http_client=transport)
+            async with client:
+                doc = client.doc
+            with pytest.raises(RuntimeError, match="not initialized"):
+                _ = client.doc
+            async with client:
+                assert client.doc is not doc
+                assert client.doc._client is transport
+            assert not transport.is_closed
+
+    @pytest.mark.asyncio
     async def test_context_manager_initializes_resources(self) -> None:
         """Test that entering context manager initializes resources."""
         client = GDELTClient()
@@ -207,6 +254,18 @@ class TestGDELTClientAsyncContextManager:
 
 class TestGDELTClientSyncContextManager:
     """Test synchronous context manager lifecycle."""
+
+    def test_sync_reentry_rebinds_endpoints(self) -> None:
+        """Sync sessions must discard endpoint objects bound to closed resources."""
+        client = GDELTClient()
+        with client:
+            events, doc = client.events, client.doc
+        assert doc._client.is_closed
+        with client:
+            assert client.events is not events
+            assert client.doc is not doc
+            assert client.events._fetcher._file.client is client.doc._client
+            assert not client.doc._client.is_closed
 
     def test_sync_context_manager_works(self) -> None:
         """Test that sync context manager initializes and cleans up."""

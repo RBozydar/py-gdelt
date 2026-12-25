@@ -7,6 +7,7 @@ validated against the per-table allowlists defined in
 
 from __future__ import annotations
 
+import math
 import re
 from typing import TYPE_CHECKING, Final
 
@@ -29,6 +30,38 @@ if TYPE_CHECKING:
 QueryParam = bigquery.ScalarQueryParameter | bigquery.ArrayQueryParameter
 
 _SAFE_ALIAS_RE: Final[re.Pattern[str]] = re.compile(r"[^a-zA-Z0-9_]")
+
+# Event codes and geographic IDs remain strings even when they contain digits.
+_INTEGER_COLUMNS: Final = frozenset(
+    {
+        "GLOBALEVENTID",
+        "SQLDATE",
+        "MonthYear",
+        "Year",
+        "IsRootEvent",
+        "QuadClass",
+        "NumMentions",
+        "NumSources",
+        "NumArticles",
+        "Actor1Geo_Type",
+        "Actor2Geo_Type",
+        "ActionGeo_Type",
+        "DATEADDED",
+    }
+)
+_FLOAT_COLUMNS: Final = frozenset(
+    {
+        "FractionDate",
+        "GoldsteinScale",
+        "AvgTone",
+        "Actor1Geo_Lat",
+        "Actor1Geo_Long",
+        "Actor2Geo_Lat",
+        "Actor2Geo_Long",
+        "ActionGeo_Lat",
+        "ActionGeo_Long",
+    }
+)
 
 _GRANULARITY_INTERVAL: Final[dict[TimeGranularity, str]] = {
     TimeGranularity.DAY: "INTERVAL 1 DAY",
@@ -269,6 +302,44 @@ def build_extremes_sql(
     return sql, params
 
 
+def _comparison_values(
+    column: str, values: list[str]
+) -> tuple[str, list[int] | list[float] | list[str]]:
+    """Convert category labels to the selected BigQuery column's type.
+
+    Args:
+        column: Validated Events column.
+        values: Category labels supplied by the caller.
+
+    Returns:
+        BigQuery parameter type and converted values.
+
+    Raises:
+        BigQueryError: If a category is invalid or nonfinite.
+        ValueError: If numeric conversion produces duplicate categories.
+    """
+    converted: list[int] | list[float]
+    try:
+        if column in _INTEGER_COLUMNS:
+            param_type = "INT64"
+            converted = [int(value) for value in values]
+        elif column in _FLOAT_COLUMNS:
+            param_type = "FLOAT64"
+            converted = [float(value) for value in values]
+        else:
+            return "STRING", values
+    except ValueError as exc:
+        msg = f"Invalid numeric comparison value for {column}: {exc}"
+        raise BigQueryError(msg) from exc
+    if param_type == "FLOAT64" and not all(math.isfinite(value) for value in converted):
+        msg = f"Comparison values for {column} must be finite"
+        raise BigQueryError(msg)
+    if len(set(converted)) != len(converted):
+        msg = f"Comparison values for {column} contain duplicates after numeric conversion"
+        raise ValueError(msg)
+    return param_type, converted
+
+
 def build_comparison_sql(
     filter_obj: EventFilter,
     *,
@@ -293,8 +364,9 @@ def build_comparison_sql(
         Tuple of (SQL string, list of query parameters).
 
     Raises:
-        BigQueryError: If the compare_by column is not in the events allowlist,
-            or if values produce duplicate column aliases after sanitization.
+        BigQueryError: If the column is invalid, values cannot be converted to
+            its type, or values produce duplicate aliases after sanitization.
+        ValueError: If numeric conversion produces duplicate categories.
     """
     _validate_columns([compare_by], "events")
     where_clause, scalar_params = _build_where_clause_for_events(filter_obj)
@@ -302,9 +374,8 @@ def build_comparison_sql(
 
     # Add the IN UNNEST filter
     where_clause += f" AND {compare_by} IN UNNEST(@compare_values)"
-    params.append(
-        bigquery.ArrayQueryParameter("compare_values", "STRING", values),
-    )
+    param_type, typed_values = _comparison_values(compare_by, values)
+    params.append(bigquery.ArrayQueryParameter("compare_values", param_type, typed_values))
 
     bucket_expr = _DATE_TRUNC_EXPR.format(granularity=granularity.value)
     cfg = EVENT_METRIC_CONFIG[metric]
@@ -314,7 +385,7 @@ def build_comparison_sql(
     seen_aliases: set[str] = set()
     for i, val in enumerate(values):
         param_name = f"val_{i}"
-        params.append(bigquery.ScalarQueryParameter(param_name, "STRING", val))
+        params.append(bigquery.ScalarQueryParameter(param_name, param_type, typed_values[i]))
         alias = f"{_sanitize_alias(val)}_{metric.value}"
         if alias in seen_aliases:
             msg = (
@@ -355,8 +426,8 @@ def build_trend_sql(
 ) -> tuple[str, list[bigquery.ScalarQueryParameter]]:
     """Build a linear-trend analysis query for a single metric.
 
-    Computes Pearson correlation between a sequential index and the metric
-    value, then derives the slope and R-squared of the trend line.
+    Regresses observed metric values against elapsed bucket intervals.
+    Missing buckets preserve gaps in time without adding synthetic observations.
 
     Args:
         filter_obj: Event filter with mandatory date range.
@@ -383,15 +454,16 @@ def build_trend_sql(
         f"),\n"
         f"indexed AS (\n"
         f"    SELECT *,\n"
-        f"        ROW_NUMBER() OVER (ORDER BY bucket) AS day_index\n"
+        f"        DATE_DIFF(bucket, MIN(bucket) OVER (), {granularity.value}) AS bucket_index\n"
         f"    FROM daily\n"
+        f"    WHERE metric_value IS NOT NULL\n"
         f")\n"
         f"SELECT\n"
         f"    SAFE_DIVIDE(\n"
-        f"        CORR(day_index, metric_value) * STDDEV(metric_value),\n"
-        f"        STDDEV(CAST(day_index AS FLOAT64))\n"
+        f"        CORR(bucket_index, metric_value) * STDDEV(metric_value),\n"
+        f"        STDDEV(CAST(bucket_index AS FLOAT64))\n"
         f"    ) AS slope,\n"
-        f"    POWER(CORR(day_index, metric_value), 2) AS r_squared,\n"
+        f"    POWER(CORR(bucket_index, metric_value), 2) AS r_squared,\n"
         f"    COUNT(*) AS data_points\n"
         f"FROM indexed"
     )

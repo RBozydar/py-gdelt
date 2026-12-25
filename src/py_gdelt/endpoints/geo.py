@@ -20,9 +20,11 @@ from __future__ import annotations
 
 from typing import Any, cast
 
+import httpx
 from pydantic import BaseModel
 
 from py_gdelt.endpoints.base import BaseEndpoint
+from py_gdelt.exceptions import APIError, APIUnavailableError
 from py_gdelt.filters import GeoFilter
 
 
@@ -103,6 +105,7 @@ class GeoEndpoint(BaseEndpoint):
         """
         params: dict[str, str] = {
             "query": query_filter.query,
+            "mode": "pointdata",
             "format": "GeoJSON",  # GDELT GEO API requires exact case
             "maxpoints": str(query_filter.max_results),
         }
@@ -117,6 +120,34 @@ class GeoEndpoint(BaseEndpoint):
 
         return params
 
+    async def _fetch_point_data(self, query_filter: GeoFilter) -> dict[str, Any]:
+        """Request the same point data for model and GeoJSON callers.
+
+        Args:
+            query_filter: Geographic search parameters.
+
+        Returns:
+            The response object from GDELT.
+
+        Raises:
+            APIUnavailableError: If the GEO route is unavailable.
+            APIError: For other request errors.
+        """
+        url = await self._build_url()
+        try:
+            data = await self._get_json(url, params=self._build_params(query_filter))
+        except APIError as exc:
+            cause = exc.__cause__
+            if not isinstance(cause, httpx.HTTPStatusError) or cause.response.status_code != 404:
+                raise
+            msg = (
+                f"GDELT GEO 2.0 returned HTTP 404 at {url}. "
+                "The route is unavailable. Retry later or use DOC for article search "
+                "without geographic points."
+            )
+            raise APIUnavailableError(msg) from exc
+        return cast("dict[str, Any]", data)
+
     async def search(
         self,
         query: str,
@@ -129,7 +160,7 @@ class GeoEndpoint(BaseEndpoint):
 
         Args:
             query: Search query (full text search)
-            timespan: Time range (e.g., "24h", "7d", "1m")
+            timespan: Time range (e.g., "24h", "7d")
             max_points: Maximum points to return (1-250)
             bounding_box: Optional (min_lat, min_lon, max_lat, max_lon)
 
@@ -165,12 +196,9 @@ class GeoEndpoint(BaseEndpoint):
         Raises:
             APIError: On request failure
             RateLimitError: On rate limit
-            APIUnavailableError: On server error
+            APIUnavailableError: On server error or a missing GEO route
         """
-        params = self._build_params(query_filter)
-        url = await self._build_url()
-
-        data = await self._get_json(url, params=params)
+        data = await self._fetch_point_data(query_filter)
 
         # Parse GeoJSON features or raw points
         points: list[GeoPoint] = []
@@ -194,10 +222,17 @@ class GeoEndpoint(BaseEndpoint):
             # Plain JSON format
             points.extend([GeoPoint.model_validate(item) for item in data["points"]])
 
-        return GeoResult(
-            points=points,
-            total_count=data.get("count", len(points)),
-        )
+        total_count = data.get("count", len(points))
+        if query_filter.bounding_box is not None:
+            min_lat, min_lon, max_lat, max_lon = query_filter.bounding_box
+            points = [
+                point
+                for point in points
+                if min_lat <= point.lat <= max_lat and min_lon <= point.lon <= max_lon
+            ]
+            total_count = len(points)
+
+        return GeoResult(points=points[: query_filter.max_results], total_count=total_count)
 
     async def to_geojson(
         self,
@@ -220,7 +255,7 @@ class GeoEndpoint(BaseEndpoint):
 
         Example:
             async with GeoEndpoint() as geo:
-                geojson = await geo.to_geojson("climate change", timespan="30d")
+                geojson = await geo.to_geojson("climate change", timespan="24h")
                 # Pass directly to mapping library
                 folium.GeoJson(geojson).add_to(map)
         """
@@ -230,9 +265,7 @@ class GeoEndpoint(BaseEndpoint):
             max_results=min(max_points, 250),
         )
 
-        params = self._build_params(query_filter)
-        params["format"] = "geojson"
-        url = await self._build_url()
-
-        result = await self._get_json(url, params=params)
-        return cast("dict[str, Any]", result)
+        result = await self._fetch_point_data(query_filter)
+        if "features" in result:
+            return {**result, "features": result["features"][: query_filter.max_results]}
+        return result

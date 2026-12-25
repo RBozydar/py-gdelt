@@ -1,8 +1,4 @@
-"""Context 2.0 API endpoint for contextual analysis.
-
-This module provides the ContextEndpoint class for accessing GDELT's Context API,
-which provides contextual information about search terms including related themes,
-entities, and sentiment analysis.
+"""Context 2.0 API endpoint for sentence-level article searches.
 
 See: https://blog.gdeltproject.org/announcing-the-gdelt-context-2-0-api/
 """
@@ -11,18 +7,35 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError
 
 from py_gdelt.endpoints.base import BaseEndpoint
+from py_gdelt.exceptions import APIError
+from py_gdelt.models.articles import Article
 
 
 __all__ = [
+    "ContextArticle",
     "ContextEndpoint",
     "ContextEntity",
     "ContextResult",
     "ContextTheme",
     "ContextTone",
 ]
+
+
+class ContextArticle(Article):
+    """Article with a matching sentence and its surrounding text.
+
+    Attributes:
+        sentence: Sentence that matched the query.
+        context: Surrounding text supplied by GDELT.
+        is_quote: Whether the matching sentence contains a quotation mark.
+    """
+
+    sentence: str
+    context: str | None = None
+    is_quote: bool | None = Field(default=None, alias="isquote")
 
 
 class ContextTheme(BaseModel):
@@ -80,12 +93,13 @@ class ContextTone(BaseModel):
 class ContextResult(BaseModel):
     """Result from Context API query.
 
-    Complete contextual analysis for a search term, including themes, entities,
-    sentiment, and related search queries.
+    ArtList returns matching articles. The legacy analysis fields are
+    populated only when the response explicitly provides them.
 
     Attributes:
         query: Original search query
-        article_count: Total number of articles analyzed
+        article_count: Number of articles returned or a legacy aggregate count
+        articles: Matching articles with snippets
         themes: List of themes found in the context
         entities: List of entities found in the context
         tone: Aggregate tone analysis (if available)
@@ -94,6 +108,7 @@ class ContextResult(BaseModel):
 
     query: str
     article_count: int = 0
+    articles: list[ContextArticle] = Field(default_factory=list)
     themes: list[ContextTheme] = []
     entities: list[ContextEntity] = []
     tone: ContextTone | None = None
@@ -101,19 +116,16 @@ class ContextResult(BaseModel):
 
 
 class ContextEndpoint(BaseEndpoint):
-    """Context 2.0 API endpoint for contextual analysis.
-
-    Provides contextual information about search terms including
-    related themes, entities, and sentiment analysis.
+    """Search for terms appearing together in a sentence using Context 2.0.
 
     Attributes:
         BASE_URL: Base URL for the Context API endpoint
 
     Example:
         async with ContextEndpoint() as ctx:
-            result = await ctx.analyze("climate change")
-            for theme in result.themes[:5]:
-                print(f"{theme.theme}: {theme.count} mentions")
+            articles = await ctx.search("climate change", timespan="24h")
+            for article in articles:
+                print(article.sentence, article.url)
     """
 
     BASE_URL = "https://api.gdeltproject.org/api/v2/context/context"
@@ -149,7 +161,7 @@ class ContextEndpoint(BaseEndpoint):
 
         Args:
             query: Search term to analyze
-            timespan: Time range (e.g., "24h", "7d", "30d")
+            timespan: Recent time range, for example "24h"
 
         Returns:
             Dictionary of query parameters for the API request.
@@ -165,33 +177,73 @@ class ContextEndpoint(BaseEndpoint):
 
         return params
 
+    async def search(
+        self,
+        query: str,
+        *,
+        timespan: str | None = None,
+        max_results: int = 75,
+    ) -> list[ContextArticle]:
+        """Find articles matching the query within a single sentence.
+
+        Args:
+            query: Search terms or a quoted phrase.
+            timespan: Recent time range, for example "24h".
+            max_results: Maximum number of matches to return (1-200).
+
+        Returns:
+            Matching articles, each with a representative sentence.
+        """
+        result = await self.analyze(query, timespan=timespan, max_results=max_results)
+        return result.articles
+
     async def analyze(
         self,
         query: str,
         *,
         timespan: str | None = None,
+        max_results: int = 75,
     ) -> ContextResult:
-        """Get contextual analysis for a search term.
-
-        Retrieves comprehensive contextual information including themes, entities,
-        tone analysis, and related queries for the specified search term.
+        """Return Context article matches and any legacy analysis fields.
 
         Args:
             query: Search term to analyze
-            timespan: Time range (e.g., "24h", "7d", "30d")
+            timespan: Recent time range, for example "24h".
+            max_results: Maximum number of matches to return (1-200).
 
         Returns:
-            ContextResult with themes, entities, and tone analysis
+            ContextResult with the returned articles and their count.
 
         Raises:
+            ValueError: If max_results is outside the supported range.
             RateLimitError: On 429 response
             APIUnavailableError: On 5xx response or connection error
             APIError: On other HTTP errors or invalid JSON
         """
+        if not 1 <= max_results <= 200:
+            msg = "max_results must be between 1 and 200"
+            raise ValueError(msg)
         params = self._build_params(query, timespan)
-        url = await self._build_url()
+        params["maxrecords"] = str(max_results)
+        data = await self._get_json(await self._build_url(), params=params)
+        if not isinstance(data, dict):
+            msg = "Expected a Context response object"
+            raise APIError(msg)
+        if "error" in data:
+            raise APIError(str(data["error"]))
+        if data and not data.keys() & (ContextResult.model_fields.keys() - {"query"}):
+            msg = "Unexpected Context response fields"
+            raise APIError(msg)
 
-        data = await self._get_json(url, params=params)
+        raw_articles = data.get("articles", [])
+        if not isinstance(raw_articles, list):
+            msg = "Expected a list of Context articles"
+            raise APIError(msg)
+        try:
+            articles = [ContextArticle.model_validate(item) for item in raw_articles[:max_results]]
+        except ValidationError as exc:
+            msg = "Invalid Context article"
+            raise APIError(msg) from exc
 
         # Parse themes
         themes: list[ContextTheme] = [
@@ -230,7 +282,8 @@ class ContextEndpoint(BaseEndpoint):
 
         return ContextResult(
             query=query,
-            article_count=data.get("article_count", 0),
+            article_count=len(articles) if "articles" in data else data.get("article_count", 0),
+            articles=articles,
             themes=themes,
             entities=entities,
             tone=tone,
@@ -246,7 +299,8 @@ class ContextEndpoint(BaseEndpoint):
     ) -> list[ContextTheme]:
         """Get top themes for a search term.
 
-        Convenience method that returns just themes sorted by count.
+        ArtList does not provide theme counts. This returns an empty list
+        unless the response includes legacy theme data.
 
         Args:
             query: Search term
@@ -275,8 +329,8 @@ class ContextEndpoint(BaseEndpoint):
     ) -> list[ContextEntity]:
         """Get top entities for a search term.
 
-        Convenience method that returns entities, optionally filtered by type
-        and sorted by count.
+        ArtList does not provide entities. This returns an empty list
+        unless the response includes legacy entity data.
 
         Args:
             query: Search term

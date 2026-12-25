@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 import respx
 
+from py_gdelt.config import GDELTSettings
 from py_gdelt.endpoints.geo import GeoEndpoint, GeoPoint, GeoResult
+from py_gdelt.exceptions import APIError, APIUnavailableError, RateLimitError
 from py_gdelt.filters import GeoFilter
 
 
@@ -129,6 +132,79 @@ class TestBuildParams:
 
 class TestAPIRequests:
     """Tests for API request handling."""
+
+    @respx.mock
+    async def test_bbox_filters_before_point_limit(self) -> None:
+        """Ignore points outside the bounding box even if GDELT returns them first."""
+        features = [
+            {"geometry": {"type": "Point", "coordinates": coords}}
+            for coords in ([5, 15], [20, 50], [10, 30], [20, 40])
+        ]
+        route = respx.get(GeoEndpoint.BASE_URL).respond(
+            json={"type": "FeatureCollection", "features": features, "count": 4},
+        )
+        async with GeoEndpoint() as geo:
+            result = await geo.search("flood", bounding_box=(30, 10, 40, 20), max_points=1)
+        assert route.calls.last.request.url.params["BBOX"] == "10.0,30.0,20.0,40.0"
+        assert result.points == [GeoPoint(lon=10, lat=30)]
+        assert result.total_count == 2
+
+    @pytest.mark.parametrize("method", ["search", "to_geojson"])
+    @respx.mock
+    async def test_unavailable_geo_route(self, method: str) -> None:
+        """Report upstream 404s without retries or silent empty results."""
+        route = respx.get(GeoEndpoint.BASE_URL).respond(404, text="Not found")
+        async with GeoEndpoint() as geo:
+            with pytest.raises(APIUnavailableError, match=r"GEO.*404") as error:
+                await getattr(geo, method)("earthquake")
+
+        assert route.call_count == 1
+        assert isinstance(error.value.__cause__, APIError)
+        cause = error.value.__cause__.__cause__
+        assert isinstance(cause, httpx.HTTPStatusError)
+        assert cause.response.status_code == 404
+
+    @pytest.mark.parametrize(
+        ("status", "error_type"),
+        [(400, APIError), (429, RateLimitError), (503, APIUnavailableError)],
+    )
+    @respx.mock
+    async def test_other_errors_remain_distinct(
+        self, status: int, error_type: type[APIError]
+    ) -> None:
+        """Preserve base HTTP error types even if a body mentions a 404."""
+        respx.get(GeoEndpoint.BASE_URL).respond(status, text="HTTP 404")
+        async with GeoEndpoint(settings=GDELTSettings(max_retries=1)) as geo:
+            with pytest.raises(error_type) as error:
+                await geo.search("earthquake")
+        assert type(error.value) is error_type
+
+    @respx.mock
+    async def test_both_paths_request_pointdata_and_enforce_limit(self) -> None:
+        """Cap the result even if the upstream service ignores maxpoints."""
+        features = [
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [lon, 20]}}
+            for lon in (10, 30)
+        ]
+        route = respx.get(GeoEndpoint.BASE_URL).respond(
+            json={"type": "FeatureCollection", "features": features, "count": 2},
+        )
+        async with GeoEndpoint() as geo:
+            result = await geo.search("earthquake", max_points=1, timespan="7d")
+            raw = await geo.to_geojson("earthquake", max_points=1, timespan="7d")
+
+        assert result.points == [GeoPoint(lon=10, lat=20)]
+        assert result.total_count == 2
+        assert raw["features"] == features[:1]
+        assert route.call_count == 2
+        for call in route.calls:
+            assert dict(call.request.url.params) == {
+                "query": "earthquake",
+                "mode": "pointdata",
+                "format": "GeoJSON",
+                "maxpoints": "1",
+                "timespan": "7d",
+            }
 
     @respx.mock
     async def test_search_geojson_response(self) -> None:

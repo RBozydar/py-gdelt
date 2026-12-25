@@ -239,20 +239,22 @@ class GDELTClient:
         if not self._initialized:
             return
 
-        # Close file source
-        if self._file_source is not None:
-            await self._file_source.__aexit__(None, None, None)
-            self._file_source = None
-
-        # BigQuery source doesn't need explicit cleanup (no persistent connections)
-        self._bigquery_source = None
-
-        # Close HTTP client if we own it
-        if self._owns_http_client and self._http_client is not None:
-            await self._http_client.aclose()
-            self._http_client = None
+        # Cached endpoints hold the session's sources or transport. Lookups
+        # are independent of the session and can safely survive re-entry.
+        for name, descriptor in vars(GDELTClient).items():
+            if isinstance(descriptor, cached_property) and name != "lookups":
+                self.__dict__.pop(name, None)
 
         self._initialized = False
+        file_source, self._file_source = self._file_source, None
+        self._bigquery_source = None
+        try:
+            if file_source is not None:
+                await file_source.__aexit__(None, None, None)
+        finally:
+            if self._owns_http_client and self._http_client is not None:
+                http_client, self._http_client = self._http_client, None
+                await http_client.aclose()
         logger.debug("GDELTClient cleaned up successfully")
 
     async def __aenter__(self) -> GDELTClient:
@@ -322,6 +324,20 @@ class GDELTClient:
             RuntimeError: If called from within an already running event loop.
         """
         asyncio.run(self._cleanup())
+
+    def _active_http_client(self) -> httpx.AsyncClient:
+        """Check that the current session can serve REST requests.
+
+        Returns:
+            The active HTTP client, including a caller-supplied transport.
+
+        Raises:
+            RuntimeError: If no client session is active.
+        """
+        if not self._initialized or self._http_client is None:
+            msg = "GDELTClient not initialized. Use 'async with GDELTClient() as client:'"
+            raise RuntimeError(msg)
+        return self._http_client
 
     # Endpoint namespaces (lazy initialization via cached_property)
 
@@ -592,12 +608,9 @@ class GDELTClient:
             >>> async with GDELTClient() as client:
             ...     articles = await client.doc.search("climate change", max_results=100)
         """
-        if self._http_client is None:
-            msg = "GDELTClient not initialized. Use 'async with GDELTClient() as client:'"
-            raise RuntimeError(msg)
         return DocEndpoint(
             settings=self.settings,
-            client=self._http_client,
+            client=self._active_http_client(),
         )
 
     @cached_property
@@ -616,12 +629,9 @@ class GDELTClient:
             >>> async with GDELTClient() as client:
             ...     result = await client.geo.search("earthquake", max_points=100)
         """
-        if self._http_client is None:
-            msg = "GDELTClient not initialized. Use 'async with GDELTClient() as client:'"
-            raise RuntimeError(msg)
         return GeoEndpoint(
             settings=self.settings,
-            client=self._http_client,
+            client=self._active_http_client(),
         )
 
     @cached_property
@@ -640,12 +650,9 @@ class GDELTClient:
             >>> async with GDELTClient() as client:
             ...     result = await client.context.analyze("climate change")
         """
-        if self._http_client is None:
-            msg = "GDELTClient not initialized. Use 'async with GDELTClient() as client:'"
-            raise RuntimeError(msg)
         return ContextEndpoint(
             settings=self.settings,
-            client=self._http_client,
+            client=self._active_http_client(),
         )
 
     @cached_property
@@ -664,12 +671,9 @@ class GDELTClient:
             >>> async with GDELTClient() as client:
             ...     clips = await client.tv.search("climate change", station="CNN")
         """
-        if self._http_client is None:
-            msg = "GDELTClient not initialized. Use 'async with GDELTClient() as client:'"
-            raise RuntimeError(msg)
         return TVEndpoint(
             settings=self.settings,
-            client=self._http_client,
+            client=self._active_http_client(),
         )
 
     @cached_property
@@ -688,12 +692,9 @@ class GDELTClient:
             >>> async with GDELTClient() as client:
             ...     result = await client.tv_ai.analyze("election coverage")
         """
-        if self._http_client is None:
-            msg = "GDELTClient not initialized. Use 'async with GDELTClient() as client:'"
-            raise RuntimeError(msg)
         return TVAIEndpoint(
             settings=self.settings,
-            client=self._http_client,
+            client=self._active_http_client(),
         )
 
     @cached_property
@@ -712,12 +713,9 @@ class GDELTClient:
             >>> async with GDELTClient() as client:
             ...     clips = await client.lowerthird.search("breaking news")
         """
-        if self._http_client is None:
-            msg = "GDELTClient not initialized. Use 'async with GDELTClient() as client:'"
-            raise RuntimeError(msg)
         return LowerThirdEndpoint(
             settings=self.settings,
-            client=self._http_client,
+            client=self._active_http_client(),
         )
 
     @cached_property
@@ -736,12 +734,9 @@ class GDELTClient:
             >>> async with GDELTClient() as client:
             ...     channels = await client.tvv.get_inventory()
         """
-        if self._http_client is None:
-            msg = "GDELTClient not initialized. Use 'async with GDELTClient() as client:'"
-            raise RuntimeError(msg)
         return TVVEndpoint(
             settings=self.settings,
-            client=self._http_client,
+            client=self._active_http_client(),
         )
 
     @cached_property
@@ -760,12 +755,9 @@ class GDELTClient:
             >>> async with GDELTClient() as client:
             ...     result = await client.gkg_geojson.search("TERROR", timespan=60)
         """
-        if self._http_client is None:
-            msg = "GDELTClient not initialized. Use 'async with GDELTClient() as client:'"
-            raise RuntimeError(msg)
         return GKGGeoJSONEndpoint(
             settings=self.settings,
-            client=self._http_client,
+            client=self._active_http_client(),
         )
 
     @cached_property

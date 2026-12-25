@@ -747,6 +747,36 @@ class TestBuildExtremesSql:
 class TestBuildComparisonSql:
     """Tests for build_comparison_sql builder."""
 
+    @pytest.mark.parametrize(
+        ("column", "values", "type_name", "expected"),
+        [
+            ("QuadClass", ["1", "4"], "INT64", [1, 4]),
+            ("GoldsteinScale", ["-1.5", "2"], "FLOAT64", [-1.5, 2.0]),
+            ("EventCode", ["010", "10"], "STRING", ["010", "10"]),
+        ],
+    )
+    def test_comparison_parameter_types(
+        self, column: str, values: list[str], type_name: str, expected: list[object]
+    ) -> None:
+        """Bind the same typed values for the IN filter and each pivot column."""
+        _, params = build_comparison_sql(_event_filter(), compare_by=column, values=values)
+        bindings = {p.name: p for p in params}
+        assert bindings["compare_values"].array_type == type_name
+        assert bindings["compare_values"].values == expected
+        for index, value in enumerate(expected):
+            param = bindings[f"val_{index}"]
+            assert param.type_ == type_name
+            assert param.value == value
+
+    def test_invalid_integer_comparison(self) -> None:
+        with pytest.raises(BigQueryError, match="QuadClass"):
+            build_comparison_sql(_event_filter(), compare_by="QuadClass", values=["1", "bad"])
+
+    @pytest.mark.parametrize("value", ["nan", "inf", "-Infinity", "1e999"])
+    def test_nonfinite_float_comparison(self, value: str) -> None:
+        with pytest.raises(BigQueryError, match="finite"):
+            build_comparison_sql(_event_filter(), compare_by="AvgTone", values=["1", value])
+
     def test_returns_tuple(self) -> None:
         _assert_sql_tuple(
             build_comparison_sql(
@@ -829,6 +859,15 @@ class TestBuildComparisonSql:
 
 class TestBuildTrendSql:
     """Tests for build_trend_sql builder."""
+
+    @pytest.mark.parametrize("granularity", list(TimeGranularity))
+    def test_missing_buckets_preserve_elapsed_time(self, granularity: TimeGranularity) -> None:
+        """Two observations ten days apart must be separated by ten daily units."""
+        sql, _ = build_trend_sql(_event_filter(), granularity=granularity)
+        assert f"DATE_DIFF(bucket, MIN(bucket) OVER (), {granularity.value}) AS bucket_index" in sql
+        assert "CORR(bucket_index, metric_value)" in sql
+        assert "STDDEV(CAST(bucket_index AS FLOAT64))" in sql
+        assert "ROW_NUMBER" not in sql
 
     def test_returns_tuple(self) -> None:
         _assert_sql_tuple(build_trend_sql(_event_filter()))
