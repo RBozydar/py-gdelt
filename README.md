@@ -82,7 +82,7 @@ For time series and comparisons, see [BigQuery analytics](https://rbozydar.githu
 
 ### REST APIs
 - **DOC 2.0** - Full-text article search and discovery
-- **GEO 2.0** - Geographic analysis and mapping
+- **GEO 2.0** - The upstream route currently returns HTTP 404. Use [GKG locations](https://rbozydar.github.io/py-gdelt/getting-started/quickstart/#article-locations) for places mentioned in documents.
 - **Context 2.0** - Sentence-level contextual search
 - **TV 2.0** - Television news closed caption search
 - **TV AI 2.0** - AI-enhanced visual TV search (labels, OCR, faces)
@@ -114,7 +114,7 @@ For time series and comparisons, see [BigQuery analytics](https://rbozydar.githu
 | Data Type | API | BigQuery | Raw Files | Time Range | Fallback |
 |-----------|:---:|:--------:|:---------:|------------|:--------:|
 | **Articles (fulltext)** | DOC 2.0 | - | - | Rolling 3 months | - |
-| **Article geography** | GEO 2.0 | - | - | Rolling 7 days | - |
+| **Article geography** | GEO 2.0 (unavailable) | - | - | - | - |
 | **Sentence context** | Context 2.0 | - | - | Rolling 72 hours | - |
 | **TV captions** | TV 2.0 | - | - | Jul 2009+ | - |
 | **TV visual/AI** | TV AI 2.0 | - | - | Jul 2010+ | - |

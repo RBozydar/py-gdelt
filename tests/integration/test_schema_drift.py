@@ -1,428 +1,269 @@
-"""Integration tests for schema drift detection.
+"""Check the upstream DOC wire format, v2 archive layouts and lookup coverage.
 
-These tests validate that live GDELT data matches our model expectations
-and lookup tables. They emit warnings (not failures) when drift is detected,
-allowing us to identify when GDELT introduces new codes or fields.
-
-Run these tests:
-    pytest tests/integration/test_schema_drift.py -m integration
+Run with pytest tests/integration/test_schema_drift.py -m integration.
+The file checks share one sample per type from the latest completed update.
 """
 
 from __future__ import annotations
 
+import io
+import re
 import warnings
-from datetime import date, timedelta
+import zipfile
+from collections import Counter
+from itertools import islice
 from typing import TYPE_CHECKING
 
+import httpx
 import pytest
 
-from py_gdelt.filters import DateRange, EventFilter, GKGFilter
+from py_gdelt.exceptions import RateLimitError
+from py_gdelt.filters import DocFilter
 from py_gdelt.lookups import CAMEOCodes, Countries, GKGThemes
+from py_gdelt.models.articles import Article
+from py_gdelt.models.events import Event
+from py_gdelt.models.gkg import GKGRecord
+from py_gdelt.parsers.events import EventsParser
+from py_gdelt.parsers.gkg import GKGParser
+from py_gdelt.sources.files import FILE_TYPE_PATTERNS, LAST_UPDATE_URL
+from py_gdelt.utils.urls import normalize_data_url
 
 
 if TYPE_CHECKING:
     from py_gdelt import GDELTClient
 
 
-class SchemaDriftWarning(UserWarning):
-    """Warning emitted when GDELT data schema drift is detected.
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
-    Indicates that GDELT has added new fields or changed the structure of
-    responses in a way not reflected in our models.
-    """
+# Actor affiliations can be regions. Geographic fields use country codes.
+# CAMEO 1.1b3, Table 3.3 https://data.gdeltproject.org/documentation/CAMEO.Manual.1.1b3.pdf#page=105
+ACTOR_REGIONS = frozenset(
+    [
+        "AFR",
+        "ASA",
+        "BLK",
+        "CRB",
+        "CAU",
+        "CFR",
+        "CAS",
+        "CEU",
+        "EIN",
+        "EAF",
+        "EEU",
+        "EUR",
+        "LAM",
+        "MEA",
+        "MDT",
+        "NAF",
+        "NMR",
+        "PGS",
+        "SCN",
+        "SAM",
+        "SAS",
+        "SEA",
+        "SAF",
+        "WAF",
+        "WST",
+    ]
+)
+
+
+class SchemaDriftWarning(UserWarning):
+    """The upstream JSON or TSV format has changed."""
 
 
 class UnknownCodeWarning(UserWarning):
-    """Warning emitted when unknown CAMEO/country/theme codes are found.
-
-    Indicates that GDELT is using codes not present in our lookup tables,
-    suggesting the tables may need updating.
-    """
+    """A code found in live data is absent from a local lookup."""
 
 
-def get_drift(expected_fields: set[str], actual_fields: set[str]) -> tuple[set[str], set[str]]:
-    """Calculate schema drift between expected and actual fields.
+def check_doc_payload(payload: object) -> None:
+    """Check all raw articles before Pydantic drops extra keys or fills defaults."""
+    assert isinstance(payload, dict), "DOC response must be an object"
+    articles = payload.get("articles")
+    assert isinstance(articles, list), "DOC response must contain an articles array"
+    assert articles, "DOC returned no articles to inspect"
 
-    Args:
-        expected_fields: Set of field names we expect to see
-        actual_fields: Set of field names actually present in data
+    expected = {"url", "title", "seendate", "domain", "sourcecountry", "language"}
+    optional = {"url_mobile", "socialimage", "tone", "sharecount"}
+    missing: set[str] = set()
+    extra: set[str] = set()
+    for article in articles:
+        assert isinstance(article, dict), "Expected an object for each DOC article"
+        missing.update(expected - article.keys())
+        extra.update(article.keys() - expected - optional)
+    if missing or extra:
+        warnings.warn(
+            f"DOC article fields missing={sorted(missing)}, extra={sorted(extra)}",
+            SchemaDriftWarning,
+            stacklevel=2,
+        )
+    for article in articles:
+        assert Article.model_validate(article).url, "DOC article has an empty URL"
 
-    Returns:
-        Tuple of (missing_fields, extra_fields) where:
-            - missing_fields: Expected fields not found in actual data
-            - extra_fields: Actual fields not in our expected set
-    """
-    missing = expected_fields - actual_fields
-    extra = actual_fields - expected_fields
-    return missing, extra
+
+def check_tsv_layout(data: bytes, *, source: str, width: int) -> list[list[bytes]]:
+    """Inspect raw column counts including trailing empties and rows parsers would skip."""
+    rows = [line.split(b"\t") for line in data.splitlines() if line]
+    assert rows, f"{source} archive has no records to inspect"
+    unexpected = Counter(len(row) for row in rows if len(row) != width)
+    if unexpected:
+        warnings.warn(
+            f"{source} expected {width} TSV columns, unexpected widths (width: rows) "
+            f"{dict(unexpected)}",
+            SchemaDriftWarning,
+            stacklevel=2,
+        )
+    valid = [row for row in rows if len(row) == width]
+    assert valid, f"{source} has no {width}-column records"
+    return valid
 
 
-@pytest.mark.integration
+@pytest.fixture(scope="module")
+def latest_manifest() -> str:
+    """Fetch the small current update manifest once, without the historical index."""
+    response = httpx.get(LAST_UPDATE_URL, timeout=30)
+    response.raise_for_status()
+    return response.text
+
+
+def archive_sample(manifest: str, file_type: str, limit: int) -> bytes:
+    """Read the first records of a single archive from the official data host."""
+    suffix = FILE_TYPE_PATTERNS[file_type]
+    urls = [line.split()[-1] for line in manifest.splitlines() if line.endswith(suffix)]
+    assert len(urls) == 1, f"Expected one {file_type} archive in {LAST_UPDATE_URL}"
+    url = normalize_data_url(urls[0])
+    assert re.fullmatch(
+        r"https://data\.gdeltproject\.org/gdeltv2/\d{14}" + re.escape(suffix), url
+    ), f"Unexpected {file_type} archive URL"
+    response = httpx.get(url, timeout=60)
+    response.raise_for_status()
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert len(archive.namelist()) == 1, f"Expected one TSV file in {url}"
+        with archive.open(archive.namelist()[0]) as stream:
+            return b"".join(islice(stream, limit))
+
+
+@pytest.fixture(scope="module")
+def events_sample(latest_manifest: str) -> bytes:
+    """Share one Events archive between the layout and lookup tests."""
+    return archive_sample(latest_manifest, "export", 100)
+
+
+@pytest.fixture(scope="module")
+def gkg_sample(latest_manifest: str) -> bytes:
+    """Share one GKG archive between the layout and lookup tests."""
+    return archive_sample(latest_manifest, "gkg", 50)
+
+
 @pytest.mark.asyncio
-@pytest.mark.timeout(30)
 async def test_doc_api_schema_drift(gdelt_client: GDELTClient) -> None:
-    """Test DOC API response fields match Article model.
+    """Inspect DOC article keys as sent on the wire, including sourcecountry."""
+    doc = gdelt_client.doc
+    params = doc._build_params(DocFilter(query="climate", timespan="24h", max_results=10))
+    try:
+        payload = await doc._get_json(doc.BASE_URL, params=params)
+    except RateLimitError:
+        pytest.skip("DOC probe unavailable (HTTP 429)")
+    check_doc_payload(payload)
 
-    Validates that Article objects returned from the DOC API contain
-    all expected fields and warns if new fields appear.
-    """
-    # Search for recent articles
-    articles = await gdelt_client.doc.search(query="test", timespan="24h", max_results=10)
 
-    if not articles:
-        pytest.skip("No articles returned from DOC API")
+def test_events_file_schema_drift(events_sample: bytes) -> None:
+    """Verify positional identifiers, dates and event codes in the v2 export."""
+    rows = check_tsv_layout(events_sample, source="Events", width=61)
+    for row in rows:
+        assert row[0].isdigit(), "Expected GLOBALEVENTID in column 1"
+        assert re.fullmatch(rb"\d{8}", row[1]), "Expected SQLDATE in column 2"
+        assert row[26].isdigit(), "Expected EventCode in column 27"
+        assert re.fullmatch(rb"\d{14}", row[59]), "Expected DATEADDED in column 60"
 
-    # Expected fields from Article model
-    expected_fields = {
-        "url",
-        "title",
-        "seendate",
-        "domain",
-        "source_country",
-        "language",
-        "socialimage",
-        "tone",
-        "share_count",
+
+def test_gkg_file_schema_drift(gkg_sample: bytes) -> None:
+    """Verify positional identifiers, timestamps and sources in the v2.1 export."""
+    rows = check_tsv_layout(gkg_sample, source="GKG", width=27)
+    for row in rows:
+        assert re.fullmatch(rb"\d{14}-T?\d+", row[0]), "Expected GKGRECORDID in column 1"
+        assert re.fullmatch(rb"\d{14}", row[1]), "Expected DATE in column 2"
+        assert row[2].isdigit(), "Expected SourceCollectionIdentifier in column 3"
+        assert row[4], "Expected DocumentIdentifier in column 5"
+
+
+@pytest.fixture(scope="module")
+def events(events_sample: bytes) -> list[Event]:
+    """Parse the same sampled records for the two lookup checks."""
+    records = [Event.from_raw(raw) for raw in EventsParser().parse(events_sample)]
+    assert records, "No Events records could be parsed for lookup checks"
+    return records
+
+
+def test_cameo_codes_coverage(events: list[Event]) -> None:
+    """Compare the live CAMEO codes with the bundled lookup."""
+    event_codes = {
+        code
+        for event in events
+        for code in (event.event_code, event.event_base_code, event.event_root_code)
+        if code
     }
-
-    # Check first article for schema drift
-    article = articles[0]
-    actual_fields = set(article.model_dump().keys())
-
-    missing, extra = get_drift(expected_fields, actual_fields)
-
-    if missing:
-        warnings.warn(
-            f"DOC API missing expected fields: {sorted(missing)}",
-            SchemaDriftWarning,
-            stacklevel=2,
-        )
-
-    if extra:
-        warnings.warn(
-            f"DOC API has new fields not in Article model: {sorted(extra)}",
-            SchemaDriftWarning,
-            stacklevel=2,
-        )
-
-    # Basic validation - core fields should exist
-    assert article.url is not None, "Article should have a URL"
-
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-@pytest.mark.slow
-@pytest.mark.timeout(120)
-async def test_events_file_schema_drift(gdelt_client: GDELTClient) -> None:
-    """Test Events file download fields match Event model.
-
-    Validates that Event objects parsed from downloaded files contain
-    all expected fields and warns if new fields appear.
-    """
-    # Use recent date to ensure data exists
-    yesterday = date.today() - timedelta(days=2)
-
-    event_filter = EventFilter(
-        date_range=DateRange(start=yesterday, end=yesterday),
-    )
-
-    # Stream a few events to check schema
-    count = 0
-    events_to_check = []
-    async for event in gdelt_client.events.stream(event_filter):
-        events_to_check.append(event)
-        count += 1
-        if count >= 5:
-            break
-
-    if not events_to_check:
-        pytest.skip("No events returned - files may be temporarily unavailable")
-
-    # Expected top-level fields from Event model
-    expected_fields = {
-        "global_event_id",
-        "date",
-        "date_added",
-        "source_url",
-        "actor1",
-        "actor2",
-        "event_code",
-        "event_base_code",
-        "event_root_code",
-        "quad_class",
-        "goldstein_scale",
-        "num_mentions",
-        "num_sources",
-        "num_articles",
-        "avg_tone",
-        "is_root_event",
-        "actor1_geo",
-        "actor2_geo",
-        "action_geo",
-        "version",
-        "is_translated",
-        "original_record_id",
-    }
-
-    # Check first event for schema drift
-    event = events_to_check[0]
-    actual_fields = set(event.model_dump().keys())
-
-    missing, extra = get_drift(expected_fields, actual_fields)
-
-    if missing:
-        warnings.warn(
-            f"Events file missing expected fields: {sorted(missing)}",
-            SchemaDriftWarning,
-            stacklevel=2,
-        )
-
-    if extra:
-        warnings.warn(
-            f"Events file has new fields not in Event model: {sorted(extra)}",
-            SchemaDriftWarning,
-            stacklevel=2,
-        )
-
-    # Basic validation - core fields should exist
-    assert event.global_event_id > 0
-    assert event.event_code is not None
-
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-@pytest.mark.slow
-@pytest.mark.timeout(120)
-async def test_gkg_file_schema_drift(gdelt_client: GDELTClient) -> None:
-    """Test GKG file download fields match GKGRecord model.
-
-    Validates that GKGRecord objects parsed from downloaded files contain
-    all expected fields and warns if new fields appear.
-    """
-    # Use recent date to ensure data exists
-    yesterday = date.today() - timedelta(days=2)
-
-    gkg_filter = GKGFilter(
-        date_range=DateRange(start=yesterday, end=yesterday),
-    )
-
-    # Stream a few records to check schema
-    count = 0
-    records_to_check = []
-    async for record in gdelt_client.gkg.stream(gkg_filter):
-        records_to_check.append(record)
-        count += 1
-        if count >= 5:
-            break
-
-    if not records_to_check:
-        pytest.skip("No GKG records returned - files may be temporarily unavailable")
-
-    # Expected top-level fields from GKGRecord model
-    expected_fields = {
-        "record_id",
-        "date",
-        "source_url",
-        "source_name",
-        "source_collection",
-        "themes",
-        "persons",
-        "organizations",
-        "locations",
-        "tone",
-        "gcam",
-        "quotations",
-        "amounts",
-        "sharing_image",
-        "all_names",
-        "version",
-        "is_translated",
-        "original_record_id",
-        "translation_info",
-    }
-
-    # Check first record for schema drift
-    record = records_to_check[0]
-    actual_fields = set(record.model_dump().keys())
-
-    missing, extra = get_drift(expected_fields, actual_fields)
-
-    if missing:
-        warnings.warn(
-            f"GKG file missing expected fields: {sorted(missing)}",
-            SchemaDriftWarning,
-            stacklevel=2,
-        )
-
-    if extra:
-        warnings.warn(
-            f"GKG file has new fields not in GKGRecord model: {sorted(extra)}",
-            SchemaDriftWarning,
-            stacklevel=2,
-        )
-
-    # Basic validation - core fields should exist
-    assert record.record_id is not None
-    assert record.source_url is not None
-
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-@pytest.mark.slow
-@pytest.mark.timeout(120)
-async def test_cameo_codes_coverage(gdelt_client: GDELTClient) -> None:
-    """Test that CAMEO codes in live data exist in lookup tables.
-
-    Collects CAMEO event codes from live events and validates them
-    against our lookup table, warning if unknown codes are found.
-    """
-    # Use recent date to ensure data exists
-    yesterday = date.today() - timedelta(days=2)
-
-    event_filter = EventFilter(
-        date_range=DateRange(start=yesterday, end=yesterday),
-    )
-
-    # Collect event codes from live data
-    event_codes = set()
-    count = 0
-    async for event in gdelt_client.events.stream(event_filter):
-        if event.event_code:
-            event_codes.add(event.event_code)
-        if event.event_base_code:
-            event_codes.add(event.event_base_code)
-        if event.event_root_code:
-            event_codes.add(event.event_root_code)
-        count += 1
-        if count >= 100:
-            break
-
-    if not event_codes:
-        pytest.skip("No event codes collected from live data")
-
-    # Check against lookup table
     cameo = CAMEOCodes()
     unknown_codes = [code for code in sorted(event_codes) if code not in cameo]
-
     if unknown_codes:
         warnings.warn(
             f"Unknown CAMEO codes found in live data: {unknown_codes}",
             UnknownCodeWarning,
             stacklevel=2,
         )
-
-    # Should find at least some known codes
-    known_codes = [code for code in event_codes if code in cameo]
-    assert len(known_codes) > 0, "Expected to find at least some known CAMEO codes"
+    assert any(code in cameo for code in event_codes), "No known CAMEO codes found"
 
 
-@pytest.mark.integration
-@pytest.mark.asyncio
-@pytest.mark.slow
-@pytest.mark.timeout(120)
-async def test_country_codes_coverage(gdelt_client: GDELTClient) -> None:
-    """Test that country codes in live data exist in lookup tables.
-
-    Collects country codes from live events and validates them
-    against our lookup table, warning if unknown codes are found.
-    """
-    # Use recent date to ensure data exists
-    yesterday = date.today() - timedelta(days=2)
-
-    event_filter = EventFilter(
-        date_range=DateRange(start=yesterday, end=yesterday),
-    )
-
-    # Collect country codes from live data
-    country_codes = set()
-    count = 0
-    async for event in gdelt_client.events.stream(event_filter):
-        # Access country codes via nested Actor objects
-        if event.actor1 and event.actor1.country_code:
-            country_codes.add(event.actor1.country_code)
-        if event.actor2 and event.actor2.country_code:
-            country_codes.add(event.actor2.country_code)
-
-        # Also check geo country codes
-        if event.actor1_geo and event.actor1_geo.country_code:
-            country_codes.add(event.actor1_geo.country_code)
-        if event.actor2_geo and event.actor2_geo.country_code:
-            country_codes.add(event.actor2_geo.country_code)
-        if event.action_geo and event.action_geo.country_code:
-            country_codes.add(event.action_geo.country_code)
-
-        count += 1
-        if count >= 100:
-            break
-
-    if not country_codes:
-        pytest.skip("No country codes collected from live data")
-
-    # Check against lookup table
+def check_country_codes(actor_codes: set[str], geo_codes: set[str]) -> None:
+    """Validate CAMEO affiliations separately from geographic FIPS codes."""
     countries = Countries()
-    unknown_codes = [code for code in sorted(country_codes) if code not in countries]
-
-    if unknown_codes:
+    unknown_actors = {code for code in actor_codes - ACTOR_REGIONS if code not in countries}
+    unknown_geos = {code for code in geo_codes if len(code) != 2 or code not in countries}
+    if unknown_actors or unknown_geos:
         warnings.warn(
-            f"Unknown country codes found in live data: {unknown_codes}",
+            f"Unknown country codes in actors={sorted(unknown_actors)}, geography={sorted(unknown_geos)}",
             UnknownCodeWarning,
             stacklevel=2,
         )
-
-    # Should find at least some known codes
-    known_codes = [code for code in country_codes if code in countries]
-    assert len(known_codes) > 0, "Expected to find at least some known country codes"
-
-
-@pytest.mark.integration
-@pytest.mark.asyncio
-@pytest.mark.slow
-@pytest.mark.timeout(120)
-async def test_gkg_themes_coverage(gdelt_client: GDELTClient) -> None:
-    """Test that GKG themes in live data exist in lookup tables.
-
-    Collects GKG theme codes from live data and validates them
-    against our lookup table, warning if unknown themes are found.
-    """
-    # Use recent date to ensure data exists
-    yesterday = date.today() - timedelta(days=2)
-
-    gkg_filter = GKGFilter(
-        date_range=DateRange(start=yesterday, end=yesterday),
+    assert (actor_codes - unknown_actors) or (geo_codes - unknown_geos), (
+        "No known country codes found"
     )
 
-    # Collect theme codes from live data
-    theme_codes = set()
-    count = 0
-    async for record in gdelt_client.gkg.stream(gkg_filter):
-        # Themes is list[EntityMention], access theme names via .name
-        for theme in record.themes:
-            if theme.name:
-                theme_codes.add(theme.name)
 
-        count += 1
-        if count >= 50:
-            break
+def test_country_codes_coverage(events: list[Event]) -> None:
+    """Compare actor and geographic country codes with the bundled lookup."""
+    actor_codes = {
+        actor.country_code
+        for event in events
+        for actor in (event.actor1, event.actor2)
+        if actor and actor.country_code
+    }
+    geo_codes = {
+        geo.country_code
+        for event in events
+        for geo in (event.actor1_geo, event.actor2_geo, event.action_geo)
+        if geo and geo.country_code
+    }
+    check_country_codes(actor_codes, geo_codes)
 
-    if not theme_codes:
-        pytest.skip("No GKG themes collected from live data")
 
-    # Check against lookup table
+def test_gkg_themes_coverage(gkg_sample: bytes) -> None:
+    """Compare themes from the same GKG archive with the bundled lookup."""
+    theme_codes = {
+        theme.name
+        for raw in GKGParser().parse(gkg_sample)
+        for theme in GKGRecord.from_raw(raw).themes
+        if theme.name
+    }
     themes = GKGThemes()
-    unknown_themes = [theme_code for theme_code in sorted(theme_codes) if theme_code not in themes]
-
+    unknown_themes = [code for code in sorted(theme_codes) if code not in themes]
     if unknown_themes:
-        # Only warn about first 20 to avoid overwhelming output
         warning_list = unknown_themes[:20]
         if len(unknown_themes) > 20:
             warning_list.append(f"... and {len(unknown_themes) - 20} more")
-
         warnings.warn(
             f"Unknown GKG themes found in live data: {warning_list}",
             UnknownCodeWarning,
             stacklevel=2,
         )
-
-    # Should find at least some known themes
-    known_themes = [theme for theme in theme_codes if theme in themes]
-    assert len(known_themes) > 0, "Expected to find at least some known GKG themes"
+    assert any(code in themes for code in theme_codes), "No known GKG themes found"

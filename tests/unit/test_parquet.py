@@ -984,7 +984,7 @@ class TestToParquet:
         assert table.column("confidence").to_pylist() == [80]
 
     def test_mentions_multiple_rows(self, tmp_path: Path) -> None:
-        """Multiple mention rows export correctly."""
+        """Missing offsets become null while present offsets, including zero, survive."""
         rows_data: list[str] = []
         for i in range(2):
             row = [
@@ -995,9 +995,9 @@ class TestToParquet:
                 "source.com",
                 f"https://example.com/{i}",
                 "3",
-                "100",
-                "200",
-                "150",
+                "0" if i == 0 else "",
+                "200" if i == 0 else "",
+                "150" if i == 0 else "",
                 "1",
                 "80",
                 "5000",
@@ -1015,6 +1015,9 @@ class TestToParquet:
         assert result.row_count == 2
         table = pq.read_table(output)
         assert table.column("global_event_id").to_pylist() == [100, 101]
+        assert table.column("actor1_char_offset").to_pylist() == [0, None]
+        assert table.column("actor2_char_offset").to_pylist() == [200, None]
+        assert table.column("action_char_offset").to_pylist() == [150, None]
 
     # -- Translated flag --
 

@@ -59,13 +59,9 @@ This directory contains example code demonstrating how to use the py-gdelt libra
 
 ### REST API Examples
 
-- **`context_api_example.py`** - Context 2.0 API examples:
-  - Contextual analysis (themes, entities, tone)
-  - Filtering entities by type (PERSON, ORG, LOCATION)
-  - Comparing topics
-  - Sentiment analysis
+- **`context_api_example.py`** searches for matching sentences and shows the surrounding text and source links.
 
-- **`geo_api_example.py`** - GEO 2.0 API examples:
+- **`geo_api_example.py`** - GEO 2.0 currently returns HTTP 404 upstream. The examples demonstrate the client interface:
   - Geographic search
   - Bounding box filtering
   - GeoJSON output for mapping

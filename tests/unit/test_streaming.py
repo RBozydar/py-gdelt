@@ -171,6 +171,8 @@ async def test_first_empty() -> None:
 
     stream = ResultStream(gen())
     assert await stream.first() is None
+    assert stream.exhausted
+    assert await stream.take(1) == []
 
 
 @pytest.mark.asyncio
@@ -184,6 +186,25 @@ async def test_take() -> None:
     stream = ResultStream(gen())
     taken = await stream.take(3)
     assert taken == [0, 1, 2]
+    assert await stream.take(2) == [3, 4]
+    assert await stream.first() == 5
+    assert await stream.to_list() == [6, 7, 8, 9]
+
+
+@pytest.mark.asyncio
+async def test_take_exact_size_does_not_probe_for_exhaustion() -> None:
+    """Do not advance the producer to check whether there is another item."""
+
+    async def gen() -> AsyncIterator[int | None]:
+        yield 1
+        yield None
+
+    stream = ResultStream(gen())
+    assert await stream.take(2) == [1, None]
+    assert not stream.exhausted
+    assert await stream.first() is None
+    assert stream.exhausted
+    assert await stream.take(1) == []
 
 
 @pytest.mark.asyncio
@@ -197,6 +218,9 @@ async def test_take_more_than_available() -> None:
     stream = ResultStream(gen())
     taken = await stream.take(10)
     assert taken == [1, 2]
+    assert stream.exhausted
+    assert await stream.take(1) == []
+    assert await stream.first() is None
 
 
 # count() Test
@@ -243,16 +267,18 @@ async def test_iteration_after_first() -> None:
 
 
 @pytest.mark.asyncio
-async def test_take_zero() -> None:
-    """Test take with n=0."""
+@pytest.mark.parametrize("n", [0, -1])
+async def test_take_nonpositive(n: int) -> None:
+    """Nonpositive limits leave all items available."""
 
     async def gen() -> AsyncIterator[int]:
         yield 1
         yield 2
 
     stream = ResultStream(gen())
-    taken = await stream.take(0)
-    assert taken == []
+    assert await stream.take(n) == []
+    assert await stream.first() == 1
+    assert await stream.take(1) == [2]
 
 
 @pytest.mark.asyncio

@@ -36,7 +36,8 @@ def _event_zip() -> bytes:
         values[15:18] = ["RUS", "RUSSIA", "RUS"]
         values[25:35] = ["1", "010", "010", "01", "1", "1.0", "1", "1", "1", "0.0"]
         values[51:59] = ["1", "Washington", "US", "US.DC", "", "38.9", "-77.0", "531836"]
-        values[59:61] = [timestamp, f"https://example.test/{global_event_id}"]
+        # All rows share a deduplication key. The first matching row should win.
+        values[59:61] = [timestamp, "https://example.test/shared-story"]
         return "\t".join(values)
 
     output = io.BytesIO()
@@ -47,6 +48,7 @@ def _event_zip() -> bytes:
                 [
                     row("987654321", "RUS", "20240101230000"),
                     row("123456789", "USA", "20240101234500"),
+                    row("123456790", "USA", "20240101234500"),
                 ],
             )
             + "\n",
@@ -55,8 +57,11 @@ def _event_zip() -> bytes:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("deduplicate", "limit"), [(False, 1), (True, None)])
 async def test_public_events_query_and_stream_use_full_day_and_filter_actor(
     tmp_path: Path,
+    deduplicate: bool,
+    limit: int | None,
 ) -> None:
     """Exercise GDELTClient through the parser and file source with no network."""
     file_url = "https://data.gdeltproject.org/gdeltv2/20240101234500.export.CSV.zip"
@@ -79,8 +84,15 @@ async def test_public_events_query_and_stream_use_full_day_and_filter_actor(
                     include_translated=False,
                 )
 
-                queried = await client.events.query(event_filter, limit=1)
-                streamed = [event async for event in client.events.stream(event_filter, limit=1)]
+                queried = await client.events.query(
+                    event_filter, deduplicate=deduplicate, limit=limit
+                )
+                streamed = [
+                    event
+                    async for event in client.events.stream(
+                        event_filter, deduplicate=deduplicate, limit=limit
+                    )
+                ]
 
     assert [event.global_event_id for event in queried] == [123456789]
     assert [event.global_event_id for event in streamed] == [123456789]

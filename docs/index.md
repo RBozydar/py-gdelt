@@ -43,8 +43,8 @@ async with GDELTClient() as client:
 
 ### REST APIs
 - **DOC 2.0** - Article search and discovery
-- **GEO 2.0** - Geographic analysis and mapping
-- **Context 2.0** - Contextual analysis (themes, entities, sentiment)
+- **GEO 2.0** - Currently unavailable upstream. See [article locations](getting-started/quickstart.md#article-locations) for a GKG example.
+- **Context 2.0** - Sentence search with surrounding text and source links
 - **TV** - Television news transcript search
 - **TVAI** - AI-enhanced TV transcript search
 

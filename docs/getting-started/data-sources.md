@@ -7,7 +7,7 @@ GDELT provides multiple data sources accessible through different methods. Under
 | Data Type | API | BigQuery | Raw Files | Time Constraint | Fallback Available |
 |-----------|-----|----------|-----------|-----------------|-------------------|
 | Articles (fulltext) | DOC 2.0 | - | - | Rolling 3 months | No equivalent |
-| Article geo heatmaps | GEO 2.0 | - | - | Rolling 7 days | No equivalent |
+| Article geo heatmaps | GEO 2.0 (unavailable) | - | - | - | No equivalent |
 | Sentence-level context | Context 2.0 | - | - | Rolling 72 hours | No equivalent |
 | TV captions | TV 2.0 | - | - | July 2009+ (full) | No equivalent |
 | TV visual/AI | TV AI 2.0 | - | - | 2010+, limited | No equivalent |
@@ -40,6 +40,8 @@ Choosing the right source based on time range:
 
 ### GEO 2.0 API
 
+The [documented GEO route](https://blog.gdeltproject.org/gdelt-geo-2-0-api-debuts/) returned HTTP 404 in December 2026. For coordinates attached to documents, see [article locations](quickstart.md#article-locations).
+
 - **Endpoint**: `https://api.gdeltproject.org/api/v2/geo/geo`
 - **Purpose**: Geographic visualizations
 - **Time Window**: Rolling 7 days
@@ -66,6 +68,8 @@ Choosing the right source based on time range:
 - **Time Window**: 2010+ (limited channels)
 
 ### GKG GeoJSON API (v1.0 Legacy)
+
+This service can send an error message as a single point at `[0, 0]` with HTTP 200. The client raises `APIError` when it sees this error marker. The [GKG file example](quickstart.md#article-locations) avoids the legacy API.
 
 - **Endpoint**: `https://api.gdeltproject.org/api/v1/gkg_geojson`
 - **Purpose**: GeoJSON by GKG theme/person/org

@@ -59,37 +59,40 @@ async with GDELTClient() as client:
         print(f"  {article.url}")
 ```
 
-## Geographic Search
+## Article locations
 
-Find locations mentioned in news:
+The GEO search service currently returns HTTP 404. GKG files provide locations extracted from each document. This example reads up to ten records and prints each mention with coordinates. A place can occur several times in one document.
 
 ```python
-async with GDELTClient() as client:
-    result = await client.geo.search(
-        "earthquake",
-        timespan="7d",
-        max_points=20,
-    )
+from datetime import date, timedelta
+from py_gdelt import GDELTClient
+from py_gdelt.filters import DateRange, GKGFilter
 
-    for point in result.points:
-        print(f"{point.name}: {point.count} articles")
+async with GDELTClient() as client:
+    filters = GKGFilter(
+        date_range=DateRange(start=date.today() - timedelta(days=1)),
+        include_translated=False,
+    )
+    async for record in client.gkg.stream(filters, limit=10):
+        for place in record.locations:
+            if place.lat is not None and place.lon is not None:
+                print(place.name, place.lat, place.lon, record.source_url)
 ```
 
-## Contextual Analysis
+## Sentence search
 
-The Context API may return articles without the theme and entity data expected by `analyze()`. For theme counts, use the [GKG analytics guide](../user-guide/gkg.md#theme-counting).
+Context searches for words in the same sentence. Try a short time window such as the past 24 hours.
 
 ```python
 async with GDELTClient() as client:
-    result = await client.context.analyze(
-        "artificial intelligence",
-        timespan="7d",
+    articles = await client.context.search(
+        "earthquake",
+        timespan="24h",
+        max_results=5,
     )
 
-    print(f"Articles analyzed: {result.article_count}")
-
-    for theme in result.themes[:5]:
-        print(f"  {theme.theme}: {theme.count}")
+    for article in articles:
+        print(article.sentence, article.url)
 ```
 
 ## Streaming Large Datasets

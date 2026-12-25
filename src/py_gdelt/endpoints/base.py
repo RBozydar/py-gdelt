@@ -350,7 +350,9 @@ class BaseEndpoint(ABC):
                     if 400 <= response.status_code < 500:
                         self._reset_transient_errors()
                         msg = f"HTTP {response.status_code} from {url}: {response.text[:200]}"
-                        raise APIError(msg)
+                        raise APIError(msg) from httpx.HTTPStatusError(
+                            msg, request=response.request, response=response
+                        )
 
                 except httpx.ConnectError as e:
                     self._record_transient_error(_utc_now())

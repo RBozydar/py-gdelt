@@ -4,7 +4,7 @@ Schemas are built programmatically from the internal ``_Raw*`` dataclass fields
 and per-table type maps.  Fields not present in a type map default to
 ``pa.string()``.  Nullability is inferred from the dataclass annotation: a
 field whose type is a union containing ``None`` (e.g. ``str | None``) is
-nullable; all others are not.
+nullable. Empty mention offsets also become null during integer conversion.
 """
 
 from __future__ import annotations
@@ -99,6 +99,8 @@ def _is_nullable(annotation: Any) -> bool:
 def _build_schema(
     raw_cls: type[_RawEvent] | type[_RawGKG] | type[_RawMention],
     type_map: dict[str, pa.DataType],
+    *,
+    nullable_fields: frozenset[str] = frozenset(),
 ) -> pa.Schema:
     """Build a ``pa.Schema`` from a ``_Raw*`` dataclass and a type map.
 
@@ -109,6 +111,7 @@ def _build_schema(
     Args:
         raw_cls: One of the internal raw dataclass types.
         type_map: Mapping of field name to explicit Arrow data type.
+        nullable_fields: Additional fields that can become null during conversion.
 
     Returns:
         A fully specified PyArrow schema.
@@ -117,7 +120,7 @@ def _build_schema(
     fields: list[pa.Field] = []
     for name, annotation in hints.items():
         arrow_type = type_map.get(name, pa.string())
-        nullable = _is_nullable(annotation)
+        nullable = name in nullable_fields or _is_nullable(annotation)
         fields.append(pa.field(name, arrow_type, nullable=nullable))
     return pa.schema(fields)
 
@@ -128,4 +131,8 @@ def _build_schema(
 
 EVENTS_SCHEMA: pa.Schema = _build_schema(_RawEvent, _EVENT_TYPE_MAP)
 GKG_SCHEMA: pa.Schema = _build_schema(_RawGKG, _GKG_TYPE_MAP)
-MENTIONS_SCHEMA: pa.Schema = _build_schema(_RawMention, _MENTION_TYPE_MAP)
+MENTIONS_SCHEMA: pa.Schema = _build_schema(
+    _RawMention,
+    _MENTION_TYPE_MAP,
+    nullable_fields=frozenset({"actor1_char_offset", "actor2_char_offset", "action_char_offset"}),
+)

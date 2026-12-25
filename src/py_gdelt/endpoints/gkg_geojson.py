@@ -31,6 +31,7 @@ from typing import Any, Literal, cast
 from pydantic import BaseModel, ConfigDict
 
 from py_gdelt.endpoints.base import BaseEndpoint
+from py_gdelt.exceptions import APIError
 from py_gdelt.filters import GKGGeoJSONFilter
 
 
@@ -175,10 +176,34 @@ class GKGGeoJSONEndpoint(BaseEndpoint):
             RateLimitError: If rate limit is exceeded.
             APIUnavailableError: If the API is temporarily unavailable.
         """
-        url = await self._build_url()
-        params = self._build_params(query_filter)
-        data = await self._get_json(url, params=params)
+        data = await self._fetch_geojson(query_filter)
         return GKGGeoJSONResult.model_validate(data)
+
+    async def _fetch_geojson(self, query_filter: GKGGeoJSONFilter) -> dict[str, Any]:
+        """Check the legacy GeoJSON error convention before returning any points.
+
+        Args:
+            query_filter: Theme and time window for the search.
+
+        Returns:
+            The unmodified response object.
+
+        Raises:
+            APIError: If GDELT encodes an error in a dummy point.
+        """
+        url = await self._build_url()
+        data = await self._get_json(url, params=self._build_params(query_filter))
+        match data:
+            case {
+                "features": [
+                    {
+                        "geometry": {"type": "Point", "coordinates": [0, 0]},
+                        "properties": {"name": str() as message},
+                    }
+                ]
+            } if message.startswith("ERROR:"):
+                raise APIError(message)
+        return cast("dict[str, Any]", data)
 
     async def to_geojson(
         self,
@@ -204,6 +229,4 @@ class GKGGeoJSONEndpoint(BaseEndpoint):
             APIUnavailableError: If the API is temporarily unavailable.
         """
         query_filter = GKGGeoJSONFilter(query=query, timespan=timespan)
-        url = await self._build_url()
-        params = self._build_params(query_filter)
-        return cast("dict[str, Any]", await self._get_json(url, params=params))
+        return await self._fetch_geojson(query_filter)

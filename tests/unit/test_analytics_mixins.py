@@ -359,15 +359,21 @@ class TestEventsCompare:
             )
 
     @pytest.mark.asyncio
-    async def test_compare_duplicate_values(self) -> None:
-        """Verify ValueError for duplicate values."""
+    @pytest.mark.parametrize(
+        ("column", "values"),
+        [
+            ("Actor1CountryCode", ["USA", "USA"]),
+            ("QuadClass", ["01", "1"]),
+            ("GoldsteinScale", ["1", "1.0"]),
+            ("AvgTone", ["-0.0", "0"]),
+        ],
+    )
+    async def test_compare_duplicate_values(self, column: str, values: list[str]) -> None:
+        """Duplicate categories must fail before BigQuery executes."""
         endpoint = _make_events_endpoint([])
         with pytest.raises(ValueError, match="duplicate"):
-            await endpoint.compare(
-                _event_filter(),
-                compare_by="Actor1CountryCode",
-                values=["USA", "USA"],
-            )
+            await endpoint.compare(_event_filter(), compare_by=column, values=values)
+        endpoint._fetcher._bq._execute_query_batch.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_compare_has_metadata(self) -> None:

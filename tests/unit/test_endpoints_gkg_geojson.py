@@ -12,6 +12,7 @@ from py_gdelt.endpoints.gkg_geojson import (
     GKGGeoJSONFeature,
     GKGGeoJSONResult,
 )
+from py_gdelt.exceptions import APIError
 from py_gdelt.filters import GKGGeoJSONFilter
 
 
@@ -171,6 +172,44 @@ async def test_build_url() -> None:
 
 
 # API Tests
+
+
+@pytest.mark.parametrize("method", ["query", "search", "to_geojson"])
+@respx.mock
+async def test_error_point_is_not_a_location(method: str) -> None:
+    """Some legacy requests return an HTTP 200 error encoded as one point."""
+    feature = {
+        "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [0, 0]},
+        "properties": {
+            "name": "ERROR: An unknown error occurred - please try your query again in a few minutes."
+        },
+    }
+    respx.get(GKGGeoJSONEndpoint.BASE_URL).respond(
+        json={"type": "FeatureCollection", "features": [feature]},
+    )
+    async with GKGGeoJSONEndpoint() as endpoint:
+        arg = GKGGeoJSONFilter(query="TERROR") if method == "query" else "TERROR"
+        with pytest.raises(APIError, match="An unknown error occurred"):
+            await getattr(endpoint, method)(arg)
+
+
+@respx.mock
+async def test_genuine_zero_coordinates_are_preserved() -> None:
+    """The location alone is insufficient to identify an error."""
+    feature = {
+        "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [0, 0]},
+        "properties": {"name": "Null Island"},
+    }
+    respx.get(GKGGeoJSONEndpoint.BASE_URL).respond(
+        json={"type": "FeatureCollection", "features": [feature]},
+    )
+    async with GKGGeoJSONEndpoint() as endpoint:
+        result = await endpoint.search("CLIMATE")
+        raw = await endpoint.to_geojson("CLIMATE")
+    assert result.features[0].coordinates == (0, 0)
+    assert raw["features"] == [feature]
 
 
 @respx.mock
