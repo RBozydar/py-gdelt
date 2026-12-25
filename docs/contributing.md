@@ -22,13 +22,29 @@ uv run pre-commit install --install-hooks
 # All CI checks (lint + typecheck + coverage)
 make ci
 
-# Unit and integration tests
-make test
+# Live integration tests (can incur BigQuery charges if configured)
 make integration
-
-# Integration tests (requires live API access)
-uv run pytest tests/integration/ -m integration
 ```
+
+### Validate BigQuery SQL
+
+Use a [BigQuery dry run](https://cloud.google.com/bigquery/docs/running-queries#dry-run)
+to check the default columns and filter parameters for Events, GKG and Mentions
+against the public GDELT tables. BigQuery validates the SQL and estimates bytes
+scanned without charging for query execution.
+
+With Application Default Credentials configured, run the following command.
+Replace `your-project-id` with a project where you can create BigQuery jobs.
+
+```bash
+GDELT_BIGQUERY_PROJECT=your-project-id make integration-bigquery-dry-run
+```
+
+For local development, sign in with `gcloud auth application-default login`
+if your credentials are missing or expired. The dry run does not fetch rows.
+To test returned data, `make integration-bigquery` runs the full module and
+can incur charges. A SQL `LIMIT` restricts the rows returned and can still
+allow a full table scan.
 
 ## Code Quality
 

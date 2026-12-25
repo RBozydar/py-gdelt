@@ -1,9 +1,10 @@
 """Integration tests for BigQuery data source.
 
-These tests make real BigQuery queries against GDELT's public datasets.
-Run with: pytest tests/integration/test_bigquery.py -m integration
+Validate SQL against GDELT's public tables with nonbillable BigQuery dry runs:
+    pytest tests/integration/test_bigquery.py::TestBigQueryDryRun -m integration
 
-IMPORTANT: These tests use LIMIT clauses and date filters to minimize costs.
+Running the entire module also executes potentially billable queries. LIMIT
+caps returned rows and does not guarantee a cap on the bytes scanned.
 
 Requirements:
 - Set GDELT_BIGQUERY_PROJECT environment variable to your GCP project ID
@@ -36,6 +37,44 @@ async def bigquery_source() -> BigQuerySource:
     """Create BigQuery source for testing."""
     async with BigQuerySource() as source:
         yield source
+
+
+class TestBigQueryDryRun:
+    """Validate default projections and filter parameters on a historical partition."""
+
+    @pytest.fixture
+    def partition(self) -> DateRange:
+        """Use a populated day independent of ongoing ingestion."""
+        day = date(2024, 1, 1)
+        return DateRange(start=day, end=day)
+
+    async def test_events(self, bigquery_source: BigQuerySource, partition: DateRange) -> None:
+        """Validate the actor country and numeric tone filters."""
+        estimate = await bigquery_source.estimate_events(
+            EventFilter(date_range=partition, actor1_country="USA", min_tone=0.0),
+        )
+
+        assert estimate.bytes_processed > 0
+        assert "gdelt-bq.gdeltv2.events_partitioned" in estimate.query
+
+    async def test_gkg(self, bigquery_source: BigQuerySource, partition: DateRange) -> None:
+        """Validate theme matching and tone extraction against physical GKG columns."""
+        estimate = await bigquery_source.estimate_gkg(
+            GKGFilter(date_range=partition, themes=["GENERAL_HEALTH"], min_tone=-5.0),
+        )
+
+        assert estimate.bytes_processed > 0
+        assert "gdelt-bq.gdeltv2.gkg_partitioned" in estimate.query
+
+    async def test_mentions(self, bigquery_source: BigQuerySource, partition: DateRange) -> None:
+        """Bind an event ID directly so validation never executes an event lookup."""
+        estimate = await bigquery_source.estimate_mentions(
+            global_event_id=1149157552,
+            date_range=partition,
+        )
+
+        assert estimate.bytes_processed > 0
+        assert "gdelt-bq.gdeltv2.eventmentions_partitioned" in estimate.query
 
 
 async def test_bigquery_query_events_basic(bigquery_source: BigQuerySource) -> None:
