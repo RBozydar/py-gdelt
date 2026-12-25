@@ -11,6 +11,8 @@ Thank you for your interest in contributing to py-gdelt! This document provides 
    ```
 
 2. **Install dependencies:**
+   Building the documentation requires Python 3.11.5 or later for the llms.txt plugin. The client supports Python 3.11 and later.
+
    ```bash
    uv sync --all-extras
    ```
