@@ -52,7 +52,7 @@ class GKGEndpoint(GKGAnalyticsMixin):
         settings: Optional GDELTSettings for configuration (currently unused but
             reserved for future features like caching)
         fallback_enabled: Whether to fallback to BigQuery on errors (default: True)
-        error_policy: How to handle errors - 'raise', 'warn', or 'skip' (default: 'warn')
+        error_policy: How to handle errors - 'raise', 'warn', or 'skip' (default: 'raise')
 
     Note:
         BigQuery fallback only activates if both fallback_enabled=True AND
@@ -104,7 +104,7 @@ class GKGEndpoint(GKGAnalyticsMixin):
         *,
         settings: GDELTSettings | None = None,
         fallback_enabled: bool = True,
-        error_policy: ErrorPolicy = "warn",
+        error_policy: ErrorPolicy = "raise",
     ) -> None:
         from py_gdelt.sources.fetcher import DataFetcher
 

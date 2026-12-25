@@ -95,7 +95,11 @@ def write_parquet(
         }
         if compression != "none":
             write_kwargs["compression"] = compression
-            write_kwargs["compression_level"] = compression_level
+            # Snappy does not accept an explicit compression level in Arrow.
+            # Passing the default level makes even a one-row write fail, so
+            # only configure codecs that support it.
+            if compression in {"gzip", "brotli", "zstd", "lz4"}:
+                write_kwargs["compression_level"] = compression_level
         else:
             write_kwargs["compression"] = "NONE"
 

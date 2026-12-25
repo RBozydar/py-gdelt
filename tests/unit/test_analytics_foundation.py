@@ -714,6 +714,15 @@ class TestBuildExtremesSql:
         assert "_rank_asc" in sql
         assert "_rank_desc" in sql
 
+    def test_ranks_extremes_independently(self) -> None:
+        """Negative and positive limits remain independent for small result sets."""
+        sql, _ = build_extremes_sql(_event_filter())
+        assert "negative_ranked AS" in sql
+        assert "positive_ranked AS" in sql
+        assert "UNION ALL" in sql
+        assert "'negative' AS _extreme_type" in sql
+        assert "'positive' AS _extreme_type" in sql
+
     def test_invalid_criterion_raises(self) -> None:
         with pytest.raises(BigQueryError):
             build_extremes_sql(_event_filter(), criterion="INVALID_COLUMN_xyz")

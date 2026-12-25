@@ -243,6 +243,22 @@ class TestEventsExtremes:
         assert "_extreme_type" not in result.most_positive[0]
 
     @pytest.mark.asyncio
+    async def test_extremes_keeps_both_lists_when_rankings_overlap(self) -> None:
+        """A small result set can independently populate both extreme lists."""
+        rows = [
+            {"GoldsteinScale": -5.0, "EventCode": "190", "_extreme_type": "negative"},
+            {"GoldsteinScale": 5.0, "EventCode": "040", "_extreme_type": "negative"},
+            {"GoldsteinScale": 5.0, "EventCode": "040", "_extreme_type": "positive"},
+            {"GoldsteinScale": -5.0, "EventCode": "190", "_extreme_type": "positive"},
+        ]
+        endpoint = _make_events_endpoint(rows)
+
+        result = await endpoint.extremes(_event_filter())
+
+        assert len(result.most_negative) == 2
+        assert len(result.most_positive) == 2
+
+    @pytest.mark.asyncio
     async def test_extremes_empty(self) -> None:
         """Verify empty rows produce empty result lists."""
         endpoint = _make_events_endpoint([])

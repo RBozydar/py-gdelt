@@ -246,7 +246,7 @@ class TestWhereClauseBuilding:
         where_clause, parameters = _build_where_clause_for_gkg(filter_obj)
 
         # Should contain all filter conditions
-        assert "REGEXP_CONTAINS(V2Themes, @theme_pattern)" in where_clause
+        assert "REGEXP_CONTAINS(UPPER(V2Themes), @theme_pattern)" in where_clause
         assert "REGEXP_CONTAINS(V2Locations, @country_pattern)" in where_clause
         assert (
             "SAFE_CAST(SPLIT(V2Tone, ',')[SAFE_OFFSET(0)] AS FLOAT64) >= @min_tone" in where_clause
@@ -256,7 +256,9 @@ class TestWhereClauseBuilding:
         param_dict = {p.name: p for p in parameters}
         theme_value = param_dict["theme_pattern"].value
         assert isinstance(theme_value, str)
-        assert "ENV_CLIMATECHANGE" in theme_value
+        assert theme_value == r"(^|;)(ENV_CLIMATECHANGE)(,|;|$)"
+        assert re.search(theme_value, "ENV_CLIMATECHANGE,42;OTHER_THEME")
+        assert not re.search(theme_value, "ENV_CLIMATECHANGE_EXTENDED,42")
 
         # Verify country pattern uses delimited matching
         country_value = param_dict["country_pattern"].value
@@ -1422,6 +1424,38 @@ class TestBigQueryAggregation:
         assert "AVG(V2Tone_WordCount)" not in query
 
     @pytest.mark.asyncio
+    async def test_aggregate_gkg_virtual_column_without_alias_uses_original_name(
+        self,
+        mock_settings_with_credentials: GDELTSettings,
+        mock_bigquery_client: Mock,
+    ) -> None:
+        """Auto-aliases for virtual columns are generated before SQL rewriting."""
+        mock_job = Mock()
+        mock_job.result.return_value = None
+        mock_job.total_bytes_processed = 4000
+        mock_job.__iter__ = Mock(return_value=iter([]))
+        mock_bigquery_client.query.return_value = mock_job
+
+        source = BigQuerySource(
+            settings=mock_settings_with_credentials,
+            client=mock_bigquery_client,
+        )
+        source._credentials_validated = True
+
+        filter_obj = GKGFilter(date_range=DateRange(start=date(2024, 1, 1)))
+        await source.aggregate_gkg(
+            filter_obj,
+            group_by=["SourceCommonName"],
+            aggregations=[Aggregation(func=AggFunc.AVG, column="V2Tone_Positive")],
+        )
+
+        query = mock_bigquery_client.query.call_args[0][0]
+        assert (
+            "AVG(SAFE_CAST(SPLIT(V2Tone, ',')[SAFE_OFFSET(1)] AS FLOAT64)) "
+            "AS avg_V2Tone_Positive" in query
+        )
+
+    @pytest.mark.asyncio
     async def test_aggregate_gkg_virtual_column_group_by_raises(
         self,
         mock_settings_with_credentials: GDELTSettings,
@@ -1708,8 +1742,30 @@ class TestBuildGkgSql:
 
         query, _ = source._build_gkg_sql(filter_obj, columns=None, limit=None)
 
-        for col in sorted(ALLOWED_COLUMNS["gkg"]):
+        synthetic_columns = set(_GKG_COLUMN_TRANSFORMS) - {"V2Tone"}
+        for col in sorted(ALLOWED_COLUMNS["gkg"] - synthetic_columns):
             assert col in query
+        for col in sorted(synthetic_columns):
+            assert col not in query
+
+    def test_rejects_synthetic_columns_in_row_projection(
+        self,
+        mock_settings_with_credentials: GDELTSettings,
+        mock_bigquery_client: Mock,
+    ) -> None:
+        """Test that derived tone fields are not emitted as physical columns."""
+        source = BigQuerySource(
+            settings=mock_settings_with_credentials,
+            client=mock_bigquery_client,
+        )
+        filter_obj = GKGFilter(date_range=DateRange(start=date(2024, 1, 1)))
+
+        with pytest.raises(BigQueryError, match="Synthetic GKG columns"):
+            source._build_gkg_sql(
+                filter_obj,
+                columns=["GKGRECORDID", "V2Tone_Positive"],
+                limit=None,
+            )
 
     def test_includes_theme_filter_parameters(
         self,

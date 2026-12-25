@@ -24,10 +24,13 @@ async with GDELTClient() as client:
         themes=["ENV_CLIMATECHANGE"],
     )
 
-    records = await client.gkg.query(gkg_filter)
+    records = await client.gkg.query(gkg_filter, limit=10)
 ```
 
 For details, see [GKG example](../examples/basic.md).
+
+Use `themes` for exact theme names and `theme_prefix` to match a family of themes.
+By default, a download outage raises an exception. If you configure BigQuery fallback, the client can retry there before the file source yields its first row. Later failures raise to avoid returning duplicate records. BigQuery charges may apply.
 
 ## Analytics (BigQuery)
 

@@ -130,6 +130,7 @@ class EventsEndpoint(EventsAnalyticsMixin):
             file_source=file_source,
             bigquery_source=bigquery_source,
             fallback_enabled=fallback_enabled,
+            error_policy="raise",
         )
         self._countries: Countries | None = None
 

@@ -30,11 +30,17 @@ from py_gdelt.parquet._converters import (
     mentions_to_batch,
 )
 from py_gdelt.parquet._schemas import EVENTS_SCHEMA, GKG_SCHEMA, MENTIONS_SCHEMA
-from py_gdelt.parquet._writer import ExportResult, to_parquet, write_parquet
+from py_gdelt.parquet._writer import (
+    ExportResult,
+    to_parquet,
+    write_parquet,
+)
 
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from py_gdelt.parquet._writer import ParquetCompression
 
 
 # ---------------------------------------------------------------------------
@@ -715,6 +721,25 @@ class TestMentionsConverter:
 
 class TestWriter:
     """Test write_parquet and ExportResult."""
+
+    @pytest.mark.parametrize(
+        "compression",
+        ["snappy", "gzip", "brotli", "zstd", "lz4", "none"],
+    )
+    def test_supported_compressions_roundtrip(
+        self,
+        tmp_path: Path,
+        compression: ParquetCompression,
+    ) -> None:
+        """Every advertised codec writes and reads a one-row table."""
+        batch = events_to_batch([_make_raw_event()])
+        output = tmp_path / f"events-{compression}.parquet"
+
+        result = write_parquet(batch, output, compression=compression)
+
+        table = pq.read_table(output)
+        assert table.column("global_event_id").to_pylist() == [123456789]
+        assert result.row_count == 1
 
     def test_write_and_read_back(self, tmp_path: Path) -> None:
         """write_parquet creates a valid Parquet file that can be read back."""

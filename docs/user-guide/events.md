@@ -220,7 +220,7 @@ See the [Analytics API Reference](../api/analytics.md) for full details.
 
 ## BigQuery Fallback
 
-Set a BigQuery project to enable fallback when a download fails before any records have been returned. BigQuery usage may incur charges.
+By default, a download outage raises an exception. Configure BigQuery to retry there if the file source fails before it yields any rows. Once the file source has yielded rows, the query raises on failure to avoid replaying the same events. BigQuery usage may incur charges.
 
 ```python
 settings = GDELTSettings(

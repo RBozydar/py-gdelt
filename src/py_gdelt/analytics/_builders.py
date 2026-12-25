@@ -238,19 +238,31 @@ def build_extremes_sql(
         ],
     )
 
+    # Rank each side independently. A row can belong to both requested lists
+    # when the result set is smaller than either limit; classifying overlaps
+    # with the ascending rank first would lose the positive list entirely for
+    # a two-row [-5, 5] result.
     sql = (
-        f"WITH ranked AS (\n"
-        f"    SELECT *,\n"
-        f"        ROW_NUMBER() OVER (ORDER BY {criterion} ASC) AS _rank_asc,\n"
-        f"        ROW_NUMBER() OVER (ORDER BY {criterion} DESC) AS _rank_desc\n"
+        f"WITH filtered AS (\n"
+        f"    SELECT *\n"
         f"    FROM `{TABLES['events']}`\n"
         f"    WHERE {where_clause}\n"
+        f"), negative_ranked AS (\n"
+        f"    SELECT *,\n"
+        f"        ROW_NUMBER() OVER (ORDER BY {criterion} ASC) AS _rank_asc\n"
+        f"    FROM filtered\n"
+        f"), positive_ranked AS (\n"
+        f"    SELECT *,\n"
+        f"        ROW_NUMBER() OVER (ORDER BY {criterion} DESC) AS _rank_desc\n"
+        f"    FROM filtered\n"
         f")\n"
-        f"SELECT * EXCEPT(_rank_asc, _rank_desc),\n"
-        f"    CASE WHEN _rank_asc <= @most_negative THEN 'negative' ELSE 'positive' END"
-        f" AS _extreme_type\n"
-        f"FROM ranked\n"
-        f"WHERE _rank_asc <= @most_negative OR _rank_desc <= @most_positive\n"
+        f"SELECT * EXCEPT(_rank_asc), 'negative' AS _extreme_type\n"
+        f"FROM negative_ranked\n"
+        f"WHERE _rank_asc <= @most_negative\n"
+        f"UNION ALL\n"
+        f"SELECT * EXCEPT(_rank_desc), 'positive' AS _extreme_type\n"
+        f"FROM positive_ranked\n"
+        f"WHERE _rank_desc <= @most_positive\n"
         f"ORDER BY {criterion} ASC"
     )
 

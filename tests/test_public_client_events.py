@@ -13,6 +13,7 @@ import respx
 
 from py_gdelt import GDELTClient
 from py_gdelt.config import GDELTSettings
+from py_gdelt.exceptions import APIUnavailableError
 from py_gdelt.filters import DateRange, EventFilter
 from py_gdelt.sources.files import MASTER_FILE_LIST_URL
 
@@ -83,3 +84,33 @@ async def test_public_events_query_and_stream_use_full_day_and_filter_actor(
 
     assert [event.global_event_id for event in queried] == [123456789]
     assert [event.global_event_id for event in streamed] == [123456789]
+
+
+@pytest.mark.asyncio
+async def test_public_events_query_raises_on_file_server_error_without_bigquery(
+    tmp_path: Path,
+) -> None:
+    """Surface file-source outages instead of returning an empty result."""
+    file_url = "https://data.gdeltproject.org/gdeltv2/20240101000000.export.CSV.zip"
+    settings = GDELTSettings(
+        cache_dir=tmp_path / "cache",
+        fallback_to_bigquery=False,
+        max_concurrent_downloads=1,
+    )
+
+    async with httpx.AsyncClient() as http_client:
+        with respx.mock:
+            respx.get(MASTER_FILE_LIST_URL).mock(
+                return_value=httpx.Response(200, text=f"100 hash {file_url}\n"),
+            )
+            respx.get(file_url).mock(return_value=httpx.Response(503))
+
+            async with GDELTClient(settings=settings, http_client=http_client) as client:
+                assert client.bigquery is None
+                event_filter = EventFilter(
+                    date_range=DateRange(start=date(2024, 1, 1)),
+                    include_translated=False,
+                )
+
+                with pytest.raises(APIUnavailableError):
+                    await client.events.query(event_filter)

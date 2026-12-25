@@ -91,6 +91,12 @@ _GKG_COLUMN_TRANSFORMS: Final[dict[str, str]] = {
     "V2Tone_WordCount": "SAFE_CAST(SPLIT(V2Tone, ',')[SAFE_OFFSET(6)] AS FLOAT64)",
 }
 
+# These derived tone fields are valid aggregation inputs, but they are not
+# physical columns in the GKG table and cannot be selected as row projections.
+_GKG_SYNTHETIC_COLUMNS: Final[frozenset[str]] = frozenset(
+    column for column in _GKG_COLUMN_TRANSFORMS if column != "V2Tone"
+)
+
 # Column allowlists for each table type (prevents unauthorized column access)
 # Only commonly used columns are included to minimize data transfer costs
 ALLOWED_COLUMNS: Final[dict[TableType, frozenset[str]]] = {
@@ -418,10 +424,11 @@ def _build_where_clause_for_gkg(
 
     # Optional: Theme filters
     if filter_obj.themes is not None and len(filter_obj.themes) > 0:
-        # Use REGEXP_CONTAINS for theme matching (themes are semicolon-delimited)
-        # We build a regex pattern like: (THEME1|THEME2|THEME3)
-        theme_pattern = "|".join(re.escape(t) for t in filter_obj.themes)
-        conditions.append("REGEXP_CONTAINS(V2Themes, @theme_pattern)")
+        # V2Themes is a semicolon-delimited list of comma-delimited theme
+        # entries. Anchor both sides so an exact theme does not match a longer
+        # key that merely contains it as a substring.
+        theme_pattern = "(^|;)(" + "|".join(re.escape(t) for t in filter_obj.themes) + ")(,|;|$)"
+        conditions.append("REGEXP_CONTAINS(UPPER(V2Themes), @theme_pattern)")
         parameters.append(bigquery.ScalarQueryParameter("theme_pattern", "STRING", theme_pattern))
 
     if filter_obj.theme_prefix is not None:
@@ -707,9 +714,16 @@ class BigQuerySource:
             BigQueryError: If any column is not in the GKG allowlist.
         """
         if columns is None:
-            columns = sorted(ALLOWED_COLUMNS["gkg"])
-
-        _validate_columns(columns, "gkg")
+            columns = sorted(ALLOWED_COLUMNS["gkg"] - _GKG_SYNTHETIC_COLUMNS)
+        else:
+            _validate_columns(columns, "gkg")
+            synthetic_columns = sorted(set(columns) & _GKG_SYNTHETIC_COLUMNS)
+            if synthetic_columns:
+                msg = (
+                    "Synthetic GKG columns cannot be selected directly: "
+                    f"{synthetic_columns}. Use them only in aggregations."
+                )
+                raise BigQueryError(msg)
 
         where_clause, parameters = _build_where_clause_for_gkg(filter_obj)
         column_list = ", ".join(columns)
@@ -1327,16 +1341,22 @@ class BigQuerySource:
             _validate_columns(agg_columns, "gkg")
 
         # Rewrite GKG columns that require SQL-level extraction (e.g. V2Tone)
-        transformed_aggs = [
-            Aggregation(
-                func=agg.func,
-                column=_GKG_COLUMN_TRANSFORMS.get(agg.column, agg.column),
-                alias=agg.alias,
-            )
-            if agg.column in _GKG_COLUMN_TRANSFORMS
-            else agg
-            for agg in aggregations
-        ]
+        transformed_aggs = []
+        for agg in aggregations:
+            if agg.column in _GKG_COLUMN_TRANSFORMS:
+                # Generate the alias from the user-facing column before
+                # replacing it with a SQL expression. Otherwise the generated
+                # alias includes parentheses and fails alias validation.
+                alias = agg.alias or self._auto_alias(agg)
+                transformed_aggs.append(
+                    Aggregation(
+                        func=agg.func,
+                        column=_GKG_COLUMN_TRANSFORMS[agg.column],
+                        alias=alias,
+                    ),
+                )
+            else:
+                transformed_aggs.append(agg)
 
         # Build aggregation expressions
         agg_aliases = self._build_agg_select(transformed_aggs, parsed.select_parts)
