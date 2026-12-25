@@ -1,0 +1,85 @@
+"""Offline contract test for the public Events client path."""
+
+from __future__ import annotations
+
+import io
+import zipfile
+from datetime import date
+from typing import TYPE_CHECKING
+
+import httpx
+import pytest
+import respx
+
+from py_gdelt import GDELTClient
+from py_gdelt.config import GDELTSettings
+from py_gdelt.filters import DateRange, EventFilter
+from py_gdelt.sources.files import MASTER_FILE_LIST_URL
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _event_zip() -> bytes:
+    """Build valid v2 Events rows published late in the day.
+
+    The non-USA row is intentionally first: a broken client-side actor filter
+    would return it when ``limit=1`` instead of continuing to the USA match.
+    """
+
+    def row(global_event_id: str, actor_country: str, timestamp: str) -> str:
+        values = [""] * 61
+        values[0:5] = [global_event_id, "20240101", "202401", "2024", "2024.0"]
+        values[5:8] = [actor_country, "ACTOR", actor_country]
+        values[15:18] = ["RUS", "RUSSIA", "RUS"]
+        values[25:35] = ["1", "010", "010", "01", "1", "1.0", "1", "1", "1", "0.0"]
+        values[51:59] = ["1", "Washington", "US", "US.DC", "", "38.9", "-77.0", "531836"]
+        values[59:61] = [timestamp, f"https://example.test/{global_event_id}"]
+        return "\t".join(values)
+
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(
+            "20240101234500.export.CSV",
+            "\n".join(
+                [
+                    row("987654321", "RUS", "20240101230000"),
+                    row("123456789", "USA", "20240101234500"),
+                ],
+            )
+            + "\n",
+        )
+    return output.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_public_events_query_and_stream_use_full_day_and_filter_actor(
+    tmp_path: Path,
+) -> None:
+    """Exercise GDELTClient through the parser and file source with no network."""
+    file_url = "https://data.gdeltproject.org/gdeltv2/20240101234500.export.CSV.zip"
+    settings = GDELTSettings(cache_dir=tmp_path / "cache", max_concurrent_downloads=1)
+
+    async with httpx.AsyncClient() as http_client:
+        with respx.mock:
+            respx.get(MASTER_FILE_LIST_URL).mock(
+                return_value=httpx.Response(
+                    200,
+                    text=f"100 hash {file_url}\n",
+                ),
+            )
+            respx.get(file_url).mock(return_value=httpx.Response(200, content=_event_zip()))
+
+            async with GDELTClient(settings=settings, http_client=http_client) as client:
+                event_filter = EventFilter(
+                    date_range=DateRange(start=date(2024, 1, 1)),
+                    actor1_country="USA",
+                    include_translated=False,
+                )
+
+                queried = await client.events.query(event_filter, limit=1)
+                streamed = [event async for event in client.events.stream(event_filter, limit=1)]
+
+    assert [event.global_event_id for event in queried] == [123456789]
+    assert [event.global_event_id for event in streamed] == [123456789]

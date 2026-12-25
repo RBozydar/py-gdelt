@@ -39,6 +39,10 @@ Events contain:
 
 ## Filtering Options
 
+Actor filters accept codes such as `USA` and `US`. They match actor affiliation. Use `action_country` for the location where the event happened. Dates include both endpoints and select files by their publication time in UTC. The event date inside a file can be earlier.
+
+Use `limit` to cap the number of matches. To select individual columns, pass `columns` with `use_bigquery=True`. Projected rows are dictionaries.
+
 ### By Actors
 
 ```python
@@ -54,7 +58,7 @@ event_filter = EventFilter(
 ```python
 event_filter = EventFilter(
     date_range=DateRange(start=date(2024, 1, 1)),
-    event_code="14",  # Protest
+    event_root_code="14",  # Protest
 )
 ```
 
@@ -73,7 +77,7 @@ event_filter = EventFilter(
 ```python
 event_filter = EventFilter(
     date_range=DateRange(start=date(2024, 1, 1)),
-    country_code="US",
+    action_country="US",
 )
 ```
 
@@ -117,16 +121,106 @@ Available strategies:
 
 ## Mentions
 
-Mentions track article citations of events:
+The high-level Mentions endpoint needs BigQuery credentials. To read bulk mentions without BigQuery, use `FileSource` with `file_type="mentions"` and parse the downloads with `MentionsParser`.
 
 ```python
 async with GDELTClient() as client:
-    mentions = await client.mentions.query("123456789", event_filter)
+    mentions = await client.mentions.query(123456789, event_filter)
 ```
+
+## Analytics (BigQuery)
+
+The Events endpoint can run aggregations in BigQuery. Configure a project and credentials before running the examples. BigQuery charges may apply.
+
+### Time Series
+
+```python
+from py_gdelt import GDELTClient, TimeGranularity, EventMetric
+from py_gdelt.filters import DateRange, EventFilter
+from datetime import date
+
+async with GDELTClient() as client:
+    event_filter = EventFilter(
+        date_range=DateRange(start=date(2024, 1, 1), end=date(2024, 3, 31)),
+        actor1_country="USA",
+    )
+
+    # BigQuery filters apply before aggregation.
+    # Daily event counts with 7-day moving average
+    result = await client.events.time_series(
+        event_filter,
+        granularity=TimeGranularity.DAY,
+        metrics=[EventMetric.COUNT, EventMetric.AVG_GOLDSTEIN],
+        moving_average_window=7,
+    )
+
+    for bucket in result.buckets:
+        print(f"{bucket['bucket']}: {bucket['count']} events, MA7={bucket.get('count_ma7')}")
+```
+
+### Trend Detection
+
+```python
+    # Detect escalation/de-escalation trends
+    trend = await client.events.trend(
+        event_filter,
+        metric=EventMetric.AVG_GOLDSTEIN,
+        granularity=TimeGranularity.WEEK,
+    )
+    print(f"Direction: {trend.direction}, R²={trend.r_squared:.3f}")
+```
+
+### Country Comparison
+
+```python
+    event_filter = EventFilter(date_range=event_filter.date_range)
+    # Compare event patterns between countries
+    comparison = await client.events.compare(
+        event_filter,
+        compare_by="Actor1CountryCode",
+        values=["USA", "CHN", "RUS"],
+        metric=EventMetric.COUNT,
+        granularity=TimeGranularity.WEEK,
+    )
+    for row in comparison.rows:
+        print(f"{row['bucket']}: USA={row.get('USA_count')}, CHN={row.get('CHN_count')}")
+```
+
+### Extreme Events
+
+```python
+    # Find most extreme events by Goldstein scale
+    extremes = await client.events.extremes(
+        event_filter,
+        criterion="GoldsteinScale",
+        most_negative=5,
+        most_positive=5,
+    )
+    print("Most negative:")
+    for evt in extremes.most_negative:
+        print(f"  {evt['GoldsteinScale']}: {evt.get('EventCode')}")
+```
+
+### Dyadic Analysis
+
+```python
+    # Analyze bilateral relationship between two actors
+    dyad = await client.events.dyad_analysis(
+        event_filter,
+        actor_a="USA",
+        actor_b="RUS",
+        metrics=[EventMetric.COUNT, EventMetric.AVG_GOLDSTEIN],
+    )
+    print(f"USA→RUS: {len(dyad.a_to_b)} periods")
+    print(f"RUS→USA: {len(dyad.b_to_a)} periods")
+```
+
+All analytics methods have synchronous wrappers (e.g., `time_series_sync()`).
+See the [Analytics API Reference](../api/analytics.md) for full details.
 
 ## BigQuery Fallback
 
-When file sources fail, automatically fallback to BigQuery:
+Set a BigQuery project to enable fallback when a download fails before any records have been returned. BigQuery usage may incur charges.
 
 ```python
 settings = GDELTSettings(

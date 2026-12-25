@@ -1,10 +1,10 @@
 # Quick Start
 
-This guide will get you up and running with py-gdelt in 5 minutes.
+This guide will get you up and running with gdelt-py in 5 minutes.
 
 ## Your First Query
 
-Let's query recent events from the US:
+This script shows up to ten events from yesterday’s original-language files whose first actor is affiliated with the United States. The first request downloads the file index. Later requests can use the local cache.
 
 ```python
 import asyncio
@@ -21,19 +21,22 @@ async def main():
         event_filter = EventFilter(
             date_range=DateRange(start=yesterday, end=yesterday),
             actor1_country="USA",
+            include_translated=False,
         )
 
-        result = await client.events.query(event_filter)
-        print(f"Found {len(result)} events")
+        result = await client.events.query(event_filter, limit=10)
+        print(f"Showing {len(result)} events")
 
         if result:
-            event = result[0]
+            event = result.data[0]
             print(f"First event: {event.global_event_id}")
 
 
 if __name__ == "__main__":
     asyncio.run(main())
 ```
+
+The remaining async snippets assume the imports above and an async function or notebook.
 
 ## Search Articles
 
@@ -74,7 +77,7 @@ async with GDELTClient() as client:
 
 ## Contextual Analysis
 
-Analyze themes and entities:
+The Context API may return articles without the theme and entity data expected by `analyze()`. For theme counts, use the [GKG analytics guide](../user-guide/gkg.md#theme-counting).
 
 ```python
 async with GDELTClient() as client:
@@ -122,8 +125,8 @@ with GDELTClient() as client:
         actor1_country="USA",
     )
 
-    result = client.events.query_sync(event_filter)
-    print(f"Found {len(result)} events")
+    result = client.events.query_sync(event_filter, limit=10)
+    print(f"Showing {len(result)} events")
 ```
 
 ## Using Lookup Tables

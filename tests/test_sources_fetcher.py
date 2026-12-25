@@ -169,7 +169,7 @@ class TestDataFetcherFetchFromFiles:
         )
 
         # Mock stream_files to yield URL and data
-        async def mock_stream_files(urls):  # type: ignore[no-untyped-def]
+        async def mock_stream_files(urls, *, raise_on_error=False):  # type: ignore[no-untyped-def]
             yield "http://example.com/file1.zip", b"test data"
 
         mock_file_source.stream_files = mock_stream_files
@@ -197,7 +197,7 @@ class TestDataFetcherFetchFromFiles:
         # Verify file source was called correctly
         mock_file_source.get_files_for_date_range.assert_called_once_with(
             start_date=datetime(2024, 1, 1, 0, 0),
-            end_date=datetime(2024, 1, 2, 0, 0),
+            end_date=datetime(2024, 1, 2, 23, 59, 59, 999999),
             file_type="export",
             include_translation=True,
         )
@@ -216,7 +216,7 @@ class TestDataFetcherFetchFromFiles:
         )
 
         # Mock stream_files
-        async def mock_stream_files(urls):  # type: ignore[no-untyped-def]
+        async def mock_stream_files(urls, *, raise_on_error=False):  # type: ignore[no-untyped-def]
             yield "http://example.com/file1.zip", b"test data"
 
         mock_file_source.stream_files = mock_stream_files
@@ -244,7 +244,7 @@ class TestDataFetcherFetchFromFiles:
         # Verify file source was called correctly
         mock_file_source.get_files_for_date_range.assert_called_once_with(
             start_date=datetime(2024, 1, 1, 0, 0),
-            end_date=datetime(2024, 1, 2, 0, 0),
+            end_date=datetime(2024, 1, 2, 23, 59, 59, 999999),
             file_type="gkg",
             include_translation=True,
         )
@@ -284,7 +284,7 @@ class TestDataFetcherFallback:
         events = [event async for event in fetcher.fetch(event_filter, mock_parser)]
 
         assert len(events) == 1
-        assert events[0]["GLOBALEVENTID"] == "123"
+        assert events[0].global_event_id == "123"
 
     @pytest.mark.asyncio
     async def test_fallback_on_api_error(
@@ -317,7 +317,114 @@ class TestDataFetcherFallback:
         events = [event async for event in fetcher.fetch(event_filter, mock_parser)]
 
         assert len(events) == 1
-        assert events[0]["GLOBALEVENTID"] == "456"
+        assert events[0].global_event_id == "456"
+
+    @pytest.mark.asyncio
+    async def test_fallback_on_stream_error_before_first_record(
+        self,
+        mock_file_source: MagicMock,
+        mock_bigquery_source: MagicMock,
+        mock_parser: MagicMock,
+        event_filter: EventFilter,
+    ) -> None:
+        """A file outage before emission falls back to BigQuery."""
+        mock_file_source.get_files_for_date_range = AsyncMock(
+            return_value=["http://example.com/file1.zip"],
+        )
+
+        async def mock_stream_files(urls, *, raise_on_error=False):  # type: ignore[no-untyped-def]
+            assert raise_on_error is True
+            msg = "Service unavailable"
+            raise APIUnavailableError(msg)
+            if False:
+                yield
+
+        mock_file_source.stream_files = mock_stream_files
+
+        async def mock_query_events(filter_obj, columns=None, limit=None):  # type: ignore[no-untyped-def]
+            yield {"GLOBALEVENTID": "789", "EventCode": "010"}
+
+        mock_bigquery_source.query_events = mock_query_events
+        fetcher = DataFetcher(
+            file_source=mock_file_source,
+            bigquery_source=mock_bigquery_source,
+            fallback_enabled=True,
+        )
+
+        events = [event async for event in fetcher.fetch(event_filter, mock_parser)]
+
+        assert [event.global_event_id for event in events] == ["789"]
+
+    @pytest.mark.asyncio
+    async def test_stream_error_after_emission_does_not_replay_bigquery(
+        self,
+        mock_file_source: MagicMock,
+        mock_bigquery_source: MagicMock,
+        mock_parser: MagicMock,
+        event_filter: EventFilter,
+    ) -> None:
+        """A late file outage does not duplicate already emitted rows."""
+        mock_file_source.get_files_for_date_range = AsyncMock(
+            return_value=["http://example.com/file1.zip"],
+        )
+
+        async def mock_stream_files(urls, *, raise_on_error=False):  # type: ignore[no-untyped-def]
+            assert raise_on_error is True
+            yield "http://example.com/file1.zip", b"file data"
+            msg = "Service unavailable"
+            raise APIUnavailableError(msg)
+
+        mock_file_source.stream_files = mock_stream_files
+        file_event = {"global_event_id": "file-row"}
+
+        def mock_parse(data: bytes, is_translated: bool = False) -> Iterator[dict]:  # type: ignore[type-arg]
+            yield file_event
+
+        mock_parser.parse = mock_parse
+        bq_calls = 0
+
+        async def mock_query_events(filter_obj, columns=None, limit=None):  # type: ignore[no-untyped-def]
+            nonlocal bq_calls
+            bq_calls += 1
+            yield {"GLOBALEVENTID": "bq-row", "EventCode": "010"}
+
+        mock_bigquery_source.query_events = mock_query_events
+        fetcher = DataFetcher(
+            file_source=mock_file_source,
+            bigquery_source=mock_bigquery_source,
+            fallback_enabled=True,
+        )
+
+        events = [event async for event in fetcher.fetch(event_filter, mock_parser)]
+
+        assert events == [file_event]
+        assert bq_calls == 0
+
+    @pytest.mark.asyncio
+    async def test_explicit_skip_policy_keeps_stream_error_skipped(
+        self,
+        mock_file_source: MagicMock,
+        mock_parser: MagicMock,
+        event_filter: EventFilter,
+    ) -> None:
+        """Callers opting into skip still receive an empty result on outage."""
+        mock_file_source.get_files_for_date_range = AsyncMock(
+            return_value=["http://example.com/file1.zip"],
+        )
+
+        async def mock_stream_files(urls, *, raise_on_error=False):  # type: ignore[no-untyped-def]
+            assert raise_on_error is True
+            msg = "Service unavailable"
+            raise APIUnavailableError(msg)
+            if False:
+                yield
+
+        mock_file_source.stream_files = mock_stream_files
+        fetcher = DataFetcher(file_source=mock_file_source, error_policy="skip")
+
+        events = [event async for event in fetcher.fetch(event_filter, mock_parser)]
+
+        assert events == []
 
     @pytest.mark.asyncio
     async def test_no_fallback_when_disabled(
@@ -376,6 +483,26 @@ class TestDataFetcherUseBigQuery:
     """Test direct BigQuery usage (skip files)."""
 
     @pytest.mark.asyncio
+    async def test_columns_require_bigquery_before_file_io(
+        self,
+        mock_file_source: MagicMock,
+        mock_parser: MagicMock,
+        event_filter: EventFilter,
+    ) -> None:
+        """Reject projection before a file query can start."""
+        fetcher = DataFetcher(file_source=mock_file_source)
+
+        with pytest.raises(ValueError, match="requires use_bigquery=True"):
+            async for _ in fetcher.fetch(
+                event_filter,
+                mock_parser,
+                columns=["GLOBALEVENTID"],
+            ):
+                pass
+
+        mock_file_source.get_files_for_date_range.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_use_bigquery_directly(
         self,
         mock_file_source: MagicMock,
@@ -403,7 +530,7 @@ class TestDataFetcherUseBigQuery:
         ]
 
         assert len(events) == 1
-        assert events[0]["GLOBALEVENTID"] == "789"
+        assert events[0].global_event_id == "789"
 
         # Verify file source was NOT called
         mock_file_source.get_files_for_date_range.assert_not_called()
@@ -440,7 +567,7 @@ class TestDataFetcherConvenienceMethods:
             return_value=["http://example.com/file1.zip"],
         )
 
-        async def mock_stream_files(urls):  # type: ignore[no-untyped-def]
+        async def mock_stream_files(urls, *, raise_on_error=False):  # type: ignore[no-untyped-def]
             # Async generator that yields nothing (to avoid parser errors)
             if False:
                 yield
@@ -468,7 +595,7 @@ class TestDataFetcherConvenienceMethods:
             return_value=["http://example.com/file1.zip"],
         )
 
-        async def mock_stream_files(urls):  # type: ignore[no-untyped-def]
+        async def mock_stream_files(urls, *, raise_on_error=False):  # type: ignore[no-untyped-def]
             # Async generator that yields nothing (to avoid parser errors)
             if False:
                 yield
@@ -509,7 +636,7 @@ class TestDataFetcherConvenienceMethods:
         """Test fetch_mentions with BigQuery configured."""
 
         # Mock BigQuery to return mentions
-        async def mock_query_mentions(global_event_id, columns=None, date_range=None):  # type: ignore[no-untyped-def]
+        async def mock_query_mentions(global_event_id, columns=None, date_range=None, limit=None):  # type: ignore[no-untyped-def]
             yield {
                 "GLOBALEVENTID": global_event_id,
                 "MentionTimeDate": "20240101",
@@ -528,7 +655,7 @@ class TestDataFetcherConvenienceMethods:
         mentions = [mention async for mention in fetcher.fetch_mentions("123", event_filter)]
 
         assert len(mentions) == 1
-        assert mentions[0]["GLOBALEVENTID"] == "123"
+        assert mentions[0].global_event_id == "123"
 
     @pytest.mark.asyncio
     async def test_fetch_ngrams(
@@ -542,7 +669,7 @@ class TestDataFetcherConvenienceMethods:
             return_value=["http://example.com/file1.gz"],
         )
 
-        async def mock_stream_files(urls):  # type: ignore[no-untyped-def]
+        async def mock_stream_files(urls, *, raise_on_error=False):  # type: ignore[no-untyped-def]
             # Async generator that yields nothing (to avoid parser errors)
             if False:
                 yield
@@ -558,7 +685,7 @@ class TestDataFetcherConvenienceMethods:
         # Verify file source was called with ngrams file type
         mock_file_source.get_files_for_date_range.assert_called_once_with(
             start_date=datetime(2024, 1, 1, 0, 0),
-            end_date=datetime(2024, 1, 2, 0, 0),
+            end_date=datetime(2024, 1, 2, 23, 59, 59, 999999),
             file_type="ngrams",
             include_translation=False,
         )
@@ -602,7 +729,7 @@ class TestDataFetcherEdgeCases:
             return_value=["http://example.com/file1.zip"],
         )
 
-        async def mock_stream_files(urls):  # type: ignore[no-untyped-def]
+        async def mock_stream_files(urls, *, raise_on_error=False):  # type: ignore[no-untyped-def]
             yield "http://example.com/file1.zip", b"bad data"
 
         mock_file_source.stream_files = mock_stream_files

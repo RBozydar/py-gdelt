@@ -7,14 +7,14 @@
 
 ## Basic Installation
 
-Install py-gdelt using pip:
+Install `gdelt-py` using pip:
 
 ```bash
-pip install py-gdelt
+pip install gdelt-py
 ```
 
 This installs the core library with support for:
-- Events, Mentions, GKG endpoints (file-based)
+- Events and GKG endpoints, plus raw Mentions files
 - NGrams endpoint
 - All REST APIs (DOC, GEO, Context, TV, TVAI)
 - Lookup tables
@@ -26,7 +26,7 @@ This installs the core library with support for:
 For BigQuery data access and automatic fallback:
 
 ```bash
-pip install py-gdelt[bigquery]
+pip install 'gdelt-py[bigquery]'
 ```
 
 This adds:
@@ -39,7 +39,7 @@ This adds:
 For data analysis and manipulation:
 
 ```bash
-pip install py-gdelt[pandas]
+pip install 'gdelt-py[pandas]'
 ```
 
 This adds:
@@ -47,12 +47,20 @@ This adds:
 - DataFrame conversion utilities
 - Easier data manipulation
 
-### All Optional Dependencies
+### Parquet export
 
-Install everything:
+Install PyArrow support to convert downloaded Events, GKG and Mentions data into typed Parquet files.
 
 ```bash
-pip install py-gdelt[bigquery,pandas]
+pip install 'gdelt-py[parquet]'
+```
+
+### Combined installation
+
+Install the client with its data analysis and MCP extras.
+
+```bash
+pip install 'gdelt-py[bigquery,pandas,mcp,fuzzy,parquet]'
 ```
 
 ## Development Installation
@@ -61,11 +69,14 @@ For contributing to py-gdelt:
 
 ```bash
 # Clone the repository
-git clone https://github.com/rbwasilewski/py-gdelt.git
+git clone https://github.com/RBozydar/py-gdelt.git
 cd py-gdelt
 
-# Install in editable mode with dev dependencies
-pip install -e ".[dev,bigquery,pandas]"
+# Install development dependencies
+uv sync --all-extras
+
+# Install pre-commit hooks
+uv run pre-commit install --install-hooks
 ```
 
 Development dependencies include:
@@ -96,15 +107,15 @@ print("Installation successful!")
 Upgrade to the latest version:
 
 ```bash
-pip install --upgrade py-gdelt
+pip install --upgrade gdelt-py
 ```
 
 ## Uninstallation
 
-Remove py-gdelt:
+Remove `gdelt-py`:
 
 ```bash
-pip uninstall py-gdelt
+pip uninstall gdelt-py
 ```
 
 ## Next Steps

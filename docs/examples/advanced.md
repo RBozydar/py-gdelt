@@ -1,6 +1,6 @@
 # Advanced Patterns
 
-Production-ready patterns for py-gdelt.
+Production-ready patterns for gdelt-py.
 
 ## Custom Configuration
 

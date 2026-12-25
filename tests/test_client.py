@@ -167,21 +167,6 @@ class TestGDELTClientAsyncContextManager:
             assert client._bigquery_source is None
 
     @pytest.mark.asyncio
-    async def test_bigquery_initialization_failure_logged(self) -> None:
-        """Test that BigQuery initialization failures are logged but don't crash."""
-        settings = GDELTSettings(
-            bigquery_project="test-project",
-            bigquery_credentials="/path/to/creds.json",
-        )
-        client = GDELTClient(settings=settings)
-
-        mock_bq = MagicMock(side_effect=Exception("BQ init failed"))
-        with patch("py_gdelt.client._load_bigquery_source", return_value=mock_bq):
-            # Should not raise, just log warning
-            async with client:
-                assert client._bigquery_source is None
-
-    @pytest.mark.asyncio
     async def test_bigquery_missing_extra_warning_uses_distribution_name(
         self,
         caplog: pytest.LogCaptureFixture,
@@ -203,6 +188,21 @@ class TestGDELTClientAsyncContextManager:
 
         assert "pip install gdelt-py[bigquery]" in caplog.text
         assert "pip install py-gdelt[bigquery]" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_bigquery_initialization_failure_logged(self) -> None:
+        """Test that BigQuery initialization failures are logged but don't crash."""
+        settings = GDELTSettings(
+            bigquery_project="test-project",
+            bigquery_credentials="/path/to/creds.json",
+        )
+        client = GDELTClient(settings=settings)
+
+        mock_bq = MagicMock(side_effect=Exception("BQ init failed"))
+        with patch("py_gdelt.client._load_bigquery_source", return_value=mock_bq):
+            # Should not raise, just log warning
+            async with client:
+                assert client._bigquery_source is None
 
 
 class TestGDELTClientSyncContextManager:
@@ -418,3 +418,27 @@ class TestGDELTClientIntegration:
                 assert client.events is not None
                 assert client.doc is not None
                 assert client.lookups is not None
+
+
+class TestGDELTClientBigQueryProperty:
+    """Test client.bigquery property access."""
+
+    @pytest.mark.asyncio
+    async def test_bigquery_property_returns_source(self) -> None:
+        """Test that client.bigquery returns BigQuerySource when configured."""
+        settings = GDELTSettings(
+            bigquery_project="test-project",
+            bigquery_credentials="/fake/path.json",
+        )
+
+        mock_bq_instance = MagicMock()
+        mock_bq = MagicMock(return_value=mock_bq_instance)
+        with patch("py_gdelt.client._load_bigquery_source", return_value=mock_bq):
+            async with GDELTClient(settings=settings) as client:
+                assert client.bigquery is mock_bq_instance
+
+    @pytest.mark.asyncio
+    async def test_bigquery_property_returns_none(self) -> None:
+        """Test that client.bigquery returns None when not configured."""
+        async with GDELTClient() as client:
+            assert client.bigquery is None

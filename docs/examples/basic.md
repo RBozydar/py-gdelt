@@ -1,6 +1,6 @@
 # Basic Usage Examples
 
-Common usage patterns for py-gdelt.
+Common usage patterns for gdelt-py.
 
 ## Query Events
 

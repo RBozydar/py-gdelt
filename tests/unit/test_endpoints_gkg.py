@@ -17,10 +17,11 @@ from py_gdelt.exceptions import APIError, ConfigurationError, RateLimitError
 from py_gdelt.filters import DateRange, GKGFilter
 from py_gdelt.models._internal import _RawGKG
 from py_gdelt.models.gkg import GKGRecord
+from py_gdelt.sources.metadata import QueryEstimate
 
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Collection
 
 
 @pytest.fixture
@@ -76,7 +77,7 @@ def sample_raw_gkg() -> _RawGKG:
         related_images=None,
         social_image_embeds=None,
         social_video_embeds=None,
-        quotations='50#20#said#"This is a test quote"',
+        quotations='50|20|said|"This is a test quote"',
         all_names="John Doe;Jane Smith",
         amounts="100.5,dollars,75",
         translation_info=None,
@@ -151,6 +152,8 @@ class TestGKGEndpointQuery:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             yield sample_raw_gkg
 
@@ -183,7 +186,7 @@ class TestGKGEndpointQuery:
             counts_v1="",
             counts_v2="",
             themes_v1="",
-            themes_v2_enhanced="ECON_STOCKMARKET,50",
+            themes_v2_enhanced="ENV_CLIMATECHANGE,50",
             locations_v1="",
             locations_v2_enhanced="",
             persons_v1="",
@@ -209,6 +212,8 @@ class TestGKGEndpointQuery:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             yield sample_raw_gkg
             yield raw_gkg_2
@@ -234,6 +239,8 @@ class TestGKGEndpointQuery:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             # Yield nothing
             if False:  # type: ignore[unreachable]
@@ -264,6 +271,8 @@ class TestGKGEndpointQuery:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             yield sample_raw_gkg
 
@@ -321,6 +330,8 @@ class TestGKGEndpointQuery:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             yield bad_raw_gkg
 
@@ -347,6 +358,8 @@ class TestGKGEndpointStream:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             yield sample_raw_gkg
 
@@ -370,6 +383,8 @@ class TestGKGEndpointStream:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             for i in range(5):
                 raw_gkg = _RawGKG(
@@ -425,6 +440,8 @@ class TestGKGEndpointStream:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             for i in range(100):
                 raw_gkg = _RawGKG(
@@ -436,7 +453,7 @@ class TestGKGEndpointStream:
                     counts_v1="",
                     counts_v2="",
                     themes_v1="",
-                    themes_v2_enhanced="",
+                    themes_v2_enhanced="ENV_CLIMATECHANGE,100",  # Match filter
                     locations_v1="",
                     locations_v2_enhanced="",
                     persons_v1="",
@@ -515,6 +532,8 @@ class TestGKGEndpointStream:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             yield sample_raw_gkg
             yield bad_raw_gkg  # This will fail conversion
@@ -543,6 +562,8 @@ class TestGKGEndpointSyncWrappers:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             yield sample_raw_gkg
 
@@ -565,6 +586,8 @@ class TestGKGEndpointSyncWrappers:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             for i in range(3):
                 raw_gkg = _RawGKG(
@@ -624,6 +647,8 @@ class TestGKGEndpointErrorHandling:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             msg = "Rate limited"
             raise RateLimitError(msg, retry_after=60)
@@ -649,6 +674,8 @@ class TestGKGEndpointErrorHandling:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             msg = "API failed"
             raise APIError(msg)
@@ -674,6 +701,8 @@ class TestGKGEndpointErrorHandling:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             msg = "BigQuery not configured"
             raise ConfigurationError(msg)
@@ -710,6 +739,8 @@ class TestGKGEndpointIntegration:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             yield sample_raw_gkg
 
@@ -748,6 +779,8 @@ class TestGKGEndpointIntegration:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             for i in range(50):
                 raw_gkg = _RawGKG(
@@ -761,7 +794,7 @@ class TestGKGEndpointIntegration:
                     themes_v1="",
                     themes_v2_enhanced=f"THEME_{i},100",
                     locations_v1="",
-                    locations_v2_enhanced="",
+                    locations_v2_enhanced="1#New York#US#NY##40.7128#-74.0060#12345",
                     persons_v1="",
                     persons_v2_enhanced="",
                     organizations_v1="",
@@ -811,6 +844,8 @@ class TestGKGEndpointIntegration:
             filter_obj: GKGFilter,
             *,
             use_bigquery: bool = False,
+            columns: Collection[str] | None = None,
+            limit: int | None = None,
         ) -> AsyncIterator[_RawGKG]:
             yield sample_raw_gkg
 
@@ -822,3 +857,48 @@ class TestGKGEndpointIntegration:
             assert len(record.themes) > 0
             assert any(t.name == "ENV_CLIMATECHANGE" for t in record.themes)
             assert record.primary_theme == "ENV_CLIMATECHANGE"
+
+
+class TestGKGEstimate:
+    """Test GKGEndpoint.estimate() method."""
+
+    @pytest.mark.asyncio
+    async def test_estimate_raises_without_bigquery(
+        self,
+        mock_file_source: MagicMock,
+        gkg_filter: GKGFilter,
+    ) -> None:
+        """Test that estimate() raises ConfigurationError without BigQuery."""
+        endpoint = GKGEndpoint(
+            file_source=mock_file_source,
+            bigquery_source=None,
+        )
+
+        with pytest.raises(ConfigurationError, match="Estimate queries require BigQuery"):
+            await endpoint.estimate(gkg_filter)
+
+    @pytest.mark.asyncio
+    async def test_estimate_delegates_to_bigquery(
+        self,
+        mock_file_source: MagicMock,
+        mock_bigquery_source: MagicMock,
+        gkg_filter: GKGFilter,
+    ) -> None:
+        """Test that estimate() delegates to bigquery_source.estimate_gkg()."""
+        expected_estimate = QueryEstimate(bytes_processed=8_000_000, query="SELECT ...")
+        mock_bigquery_source.estimate_gkg = AsyncMock(return_value=expected_estimate)
+
+        endpoint = GKGEndpoint(
+            file_source=mock_file_source,
+            bigquery_source=mock_bigquery_source,
+        )
+
+        result = await endpoint.estimate(gkg_filter, columns=["GKGRECORDID"], limit=50)
+
+        assert isinstance(result, QueryEstimate)
+        assert result.bytes_processed == 8_000_000
+        mock_bigquery_source.estimate_gkg.assert_awaited_once_with(
+            gkg_filter,
+            columns=["GKGRECORDID"],
+            limit=50,
+        )

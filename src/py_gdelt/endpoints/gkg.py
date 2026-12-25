@@ -14,25 +14,28 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from py_gdelt.analytics._gkg_mixin import GKGAnalyticsMixin
 from py_gdelt.models.common import FetchResult
 from py_gdelt.models.gkg import GKGRecord
 
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator
+    from collections.abc import AsyncIterator, Collection, Iterator
 
     from py_gdelt.config import GDELTSettings
     from py_gdelt.filters import GKGFilter
+    from py_gdelt.sources.aggregation import Aggregation, AggregationResult, GKGUnnestField
     from py_gdelt.sources.bigquery import BigQuerySource
     from py_gdelt.sources.fetcher import ErrorPolicy
     from py_gdelt.sources.files import FileSource
+    from py_gdelt.sources.metadata import QueryEstimate
 
 __all__ = ["GKGEndpoint"]
 
 logger = logging.getLogger(__name__)
 
 
-class GKGEndpoint:
+class GKGEndpoint(GKGAnalyticsMixin):
     """GKG (Global Knowledge Graph) endpoint for querying GDELT enriched content data.
 
     The GKGEndpoint provides access to GDELT's Global Knowledge Graph, which contains
@@ -106,7 +109,7 @@ class GKGEndpoint:
         from py_gdelt.sources.fetcher import DataFetcher
 
         self._settings = settings
-        self._fetcher: Any = DataFetcher(
+        self._fetcher: DataFetcher = DataFetcher(
             file_source=file_source,
             bigquery_source=bigquery_source,
             fallback_enabled=fallback_enabled,
@@ -119,11 +122,79 @@ class GKGEndpoint:
             error_policy,
         )
 
+    def _matches_filter(  # noqa: PLR0911
+        self,
+        record: GKGRecord,
+        filter_obj: GKGFilter,
+    ) -> bool:
+        """Check if record matches filter criteria (client-side).
+
+        Applied when using file source. BigQuery applies these server-side.
+        Text fields use case-insensitive matching for better UX.
+
+        Note:
+            Multi-value filters (persons, organizations, themes) use OR logic -
+            a record matches if ANY filter value is found in the record.
+
+        Args:
+            record: GKGRecord to check.
+            filter_obj: Filter criteria.
+
+        Returns:
+            True if record matches all filter criteria.
+        """
+        # Themes exact match filter (OR logic: any theme matches, case-insensitive)
+        if filter_obj.themes:
+            record_themes = {t.name.upper() for t in record.themes}
+            filter_themes = {t.upper() for t in filter_obj.themes}
+            if not record_themes & filter_themes:  # No intersection
+                return False
+
+        # Theme prefix filter (case-insensitive prefix match)
+        if filter_obj.theme_prefix:
+            prefix_lower = filter_obj.theme_prefix.lower()
+            if not any(t.name.lower().startswith(prefix_lower) for t in record.themes):
+                return False
+
+        # Persons filter (case-insensitive substring match, OR logic)
+        if filter_obj.persons:
+            filter_persons_lower = [fp.lower() for fp in filter_obj.persons]
+            record_persons_lower = [p.name.lower() for p in record.persons]
+            if not any(fp in rp for rp in record_persons_lower for fp in filter_persons_lower):
+                return False
+
+        # Organizations filter (case-insensitive substring match, OR logic)
+        if filter_obj.organizations:
+            filter_orgs_lower = [fo.lower() for fo in filter_obj.organizations]
+            record_orgs_lower = [o.name.lower() for o in record.organizations]
+            if not any(fo in ro for ro in record_orgs_lower for fo in filter_orgs_lower):
+                return False
+
+        # Country filter (exact match on FIPS in any location)
+        if filter_obj.country and not any(
+            loc.country_code == filter_obj.country for loc in record.locations
+        ):
+            return False
+
+        # Tone filters (numeric range)
+        tone_value = record.tone.tone if record.tone else None
+        if filter_obj.min_tone is not None and (
+            tone_value is None or tone_value < filter_obj.min_tone
+        ):
+            return False
+
+        return not (
+            filter_obj.max_tone is not None
+            and (tone_value is None or tone_value > filter_obj.max_tone)
+        )
+
     async def query(
         self,
         filter_obj: GKGFilter,
         *,
         use_bigquery: bool = False,
+        columns: Collection[str] | None = None,
+        limit: int | None = None,
     ) -> FetchResult[GKGRecord]:
         """Query GKG data with automatic fallback and return all results.
 
@@ -137,14 +208,20 @@ class GKGEndpoint:
         Args:
             filter_obj: GKG filter with date range and query parameters
             use_bigquery: If True, skip files and use BigQuery directly (default: False)
+            columns: Optional collection of BigQuery column names for column projection.
+                When specified, raw dicts are returned instead of GKGRecord models.
+                Requires ``use_bigquery=True`` for meaningful effect.
+            limit: Maximum number of records to return (None for unlimited)
 
         Returns:
-            FetchResult[GKGRecord] containing all matching records and any failures
+            FetchResult[GKGRecord] containing all matching records (or raw dicts
+            when ``columns`` is specified)
 
         Raises:
             RateLimitError: If rate limited and fallback not available/enabled
             APIError: If download fails and fallback not available/enabled
             ConfigurationError: If BigQuery requested but not configured
+            ValueError: If columns are requested without BigQuery
 
         Example:
             >>> from datetime import date
@@ -162,9 +239,29 @@ class GKGEndpoint:
             >>> for record in result:
             ...     print(record.record_id, record.tone.tone if record.tone else None)
         """
+        # Column projection mode: return raw dicts, skip model conversion/filter
+        if columns is not None:
+            raw_rows: list[dict[str, Any]] = [
+                raw_gkg  # type: ignore[misc]
+                async for raw_gkg in self._fetcher.fetch_gkg(
+                    filter_obj,
+                    use_bigquery=use_bigquery,
+                    columns=columns,
+                    limit=limit,
+                )
+            ]
+            if limit is not None:
+                raw_rows = raw_rows[:limit]
+            return FetchResult(data=raw_rows, failed=[])  # type: ignore[arg-type]
+
         records: list[GKGRecord] = [
-            record async for record in self.stream(filter_obj, use_bigquery=use_bigquery)
+            record
+            async for record in self.stream(filter_obj, use_bigquery=use_bigquery, limit=limit)
         ]
+
+        # Apply limit after client-side filtering
+        if limit is not None:
+            records = records[:limit]
 
         logger.info("GKG query completed: %d records fetched", len(records))
 
@@ -176,6 +273,8 @@ class GKGEndpoint:
         filter_obj: GKGFilter,
         *,
         use_bigquery: bool = False,
+        columns: Collection[str] | None = None,
+        limit: int | None = None,
     ) -> AsyncIterator[GKGRecord]:
         """Stream GKG records with automatic fallback.
 
@@ -189,14 +288,20 @@ class GKGEndpoint:
         Args:
             filter_obj: GKG filter with date range and query parameters
             use_bigquery: If True, skip files and use BigQuery directly (default: False)
+            columns: Optional collection of BigQuery column names for column projection.
+                When specified, raw dicts are yielded instead of GKGRecord models.
+                Requires ``use_bigquery=True`` for meaningful effect.
+            limit: Maximum number of records to yield (None for unlimited)
 
         Yields:
-            GKGRecord: Individual GKG records matching the filter criteria
+            GKGRecord: Individual GKG records matching the filter criteria (or raw dicts
+            when ``columns`` is specified)
 
         Raises:
             RateLimitError: If rate limited and fallback not available/enabled
             APIError: If download fails and fallback not available/enabled
             ConfigurationError: If BigQuery requested but not configured
+            ValueError: If columns are requested without BigQuery
 
         Example:
             >>> from datetime import date
@@ -213,14 +318,39 @@ class GKGEndpoint:
             ...     if count >= 1000:
             ...         break  # Stop after 1000 records
         """
+        if limit == 0:
+            return
+
         logger.debug("Starting GKG stream for filter: %s", filter_obj)
 
+        count = 0
+        # Build kwargs conditionally so columns is only passed when specified
+        fetch_kwargs: dict[str, Any] = {"use_bigquery": use_bigquery, "limit": limit}
+        if columns is not None:
+            fetch_kwargs["columns"] = columns
         # Use DataFetcher to fetch raw GKG records
-        async for raw_gkg in self._fetcher.fetch_gkg(filter_obj, use_bigquery=use_bigquery):
+        async for raw_gkg in self._fetcher.fetch_gkg(filter_obj, **fetch_kwargs):
+            if columns is not None:
+                # Column projection: yield raw dict directly
+                yield raw_gkg  # type: ignore[misc]
+                count += 1
+                if limit is not None and count >= limit:
+                    return
+                continue
+
             # Convert _RawGKG to GKGRecord at yield boundary
             try:
                 record = GKGRecord.from_raw(raw_gkg)
+
+                # Apply client-side filtering (file source doesn't filter)
+                if not self._matches_filter(record, filter_obj):
+                    continue
+
                 yield record
+                count += 1
+
+                if limit is not None and count >= limit:
+                    return
             except Exception as e:  # noqa: BLE001
                 # Error boundary: log conversion errors but continue processing other records
                 logger.warning("Failed to convert raw GKG record to GKGRecord: %s", e)
@@ -231,6 +361,8 @@ class GKGEndpoint:
         filter_obj: GKGFilter,
         *,
         use_bigquery: bool = False,
+        columns: Collection[str] | None = None,
+        limit: int | None = None,
     ) -> FetchResult[GKGRecord]:
         """Synchronous wrapper for query().
 
@@ -240,9 +372,13 @@ class GKGEndpoint:
         Args:
             filter_obj: GKG filter with date range and query parameters
             use_bigquery: If True, skip files and use BigQuery directly (default: False)
+            columns: Optional collection of BigQuery column names for column projection.
+                When specified, raw dicts are returned instead of GKGRecord models.
+            limit: Maximum number of records to return (None for unlimited)
 
         Returns:
-            FetchResult[GKGRecord] containing all matching records and any failures
+            FetchResult[GKGRecord] containing all matching records (or raw dicts
+            when ``columns`` is specified)
 
         Raises:
             RateLimitError: If rate limited and fallback not available/enabled
@@ -263,13 +399,17 @@ class GKGEndpoint:
             >>> for record in result:
             ...     print(record.record_id)
         """
-        return asyncio.run(self.query(filter_obj, use_bigquery=use_bigquery))
+        return asyncio.run(
+            self.query(filter_obj, use_bigquery=use_bigquery, columns=columns, limit=limit)
+        )
 
     def stream_sync(
         self,
         filter_obj: GKGFilter,
         *,
         use_bigquery: bool = False,
+        columns: Collection[str] | None = None,
+        limit: int | None = None,
     ) -> Iterator[GKGRecord]:
         """Synchronous wrapper for stream().
 
@@ -282,9 +422,13 @@ class GKGEndpoint:
         Args:
             filter_obj: GKG filter with date range and query parameters
             use_bigquery: If True, skip files and use BigQuery directly (default: False)
+            columns: Optional collection of BigQuery column names for column projection.
+                When specified, raw dicts are yielded instead of GKGRecord models.
+            limit: Maximum number of records to yield (None for unlimited)
 
         Returns:
-            Iterator of GKGRecord instances for each matching record
+            Iterator of GKGRecord instances (or raw dicts when ``columns``
+            is specified)
 
         Raises:
             RateLimitError: If rate limited and fallback not available/enabled
@@ -309,7 +453,9 @@ class GKGEndpoint:
 
         async def _async_generator() -> AsyncIterator[GKGRecord]:
             """Internal async generator for sync wrapper."""
-            async for record in self.stream(filter_obj, use_bigquery=use_bigquery):
+            async for record in self.stream(
+                filter_obj, use_bigquery=use_bigquery, columns=columns, limit=limit
+            ):
                 yield record
 
         # Run async generator and yield results synchronously
@@ -325,3 +471,200 @@ class GKGEndpoint:
                     break
         finally:
             loop.close()
+
+    async def aggregate(
+        self,
+        filter_obj: GKGFilter,
+        *,
+        group_by: list[str | GKGUnnestField],
+        aggregations: list[Aggregation],
+        order_by: str | None = None,
+        ascending: bool = False,
+        limit: int | None = None,
+    ) -> AggregationResult:
+        """Run an aggregation query against the GDELT GKG table via BigQuery.
+
+        Supports UNNEST(SPLIT(...)) for semicolon-delimited GKG fields such as
+        themes, persons, and organizations. At most one ``GKGUnnestField`` may
+        appear in ``group_by`` per query.
+
+        Requires BigQuery credentials to be configured.
+
+        Args:
+            filter_obj: GKG filter with date range and query parameters.
+            group_by: Column names or ``GKGUnnestField`` values to group by.
+            aggregations: List of aggregation specifications.
+            order_by: Column or alias to order results by. Defaults to the
+                first aggregation alias (descending) when ``limit`` is set.
+            ascending: If True, sort ascending; otherwise descending.
+            limit: Maximum number of result rows.
+
+        Returns:
+            AggregationResult with rows, group_by columns, and metadata.
+
+        Raises:
+            ConfigurationError: If BigQuery credentials are not configured.
+            BigQueryError: If column names are invalid or query execution fails.
+            SecurityError: If an alias fails sanitization.
+
+        Example:
+            >>> from py_gdelt.sources.aggregation import (
+            ...     AggFunc, Aggregation, GKGUnnestField,
+            ... )
+            >>> result = await endpoint.aggregate(
+            ...     filter_obj,
+            ...     group_by=[GKGUnnestField.THEMES],
+            ...     aggregations=[Aggregation(func=AggFunc.COUNT, alias="cnt")],
+            ...     limit=20,
+            ... )
+            >>> for row in result.rows:
+            ...     print(row["themes"], row["cnt"])
+        """
+        from py_gdelt.exceptions import ConfigurationError
+
+        bq: BigQuerySource | None = self._fetcher.bigquery_source
+        if bq is None:
+            msg = (
+                "Aggregation queries require BigQuery credentials. "
+                "Please configure GDELT_BIGQUERY_PROJECT and optionally "
+                "GDELT_BIGQUERY_CREDENTIALS."
+            )
+            raise ConfigurationError(msg)
+
+        return await bq.aggregate_gkg(
+            filter_obj,
+            group_by=group_by,
+            aggregations=aggregations,
+            order_by=order_by,
+            ascending=ascending,
+            limit=limit,
+        )
+
+    def aggregate_sync(
+        self,
+        filter_obj: GKGFilter,
+        *,
+        group_by: list[str | GKGUnnestField],
+        aggregations: list[Aggregation],
+        order_by: str | None = None,
+        ascending: bool = False,
+        limit: int | None = None,
+    ) -> AggregationResult:
+        """Synchronous wrapper for aggregate().
+
+        Args:
+            filter_obj: GKG filter with date range and query parameters.
+            group_by: Column names or ``GKGUnnestField`` values to group by.
+            aggregations: List of aggregation specifications.
+            order_by: Column or alias to order results by.
+            ascending: If True, sort ascending; otherwise descending.
+            limit: Maximum number of result rows.
+
+        Returns:
+            AggregationResult with rows, group_by columns, and metadata.
+
+        Raises:
+            ConfigurationError: If BigQuery credentials are not configured.
+            BigQueryError: If column names are invalid or query execution fails.
+            SecurityError: If an alias fails sanitization.
+            RuntimeError: If called from within an already running event loop.
+
+        Example:
+            >>> result = endpoint.aggregate_sync(
+            ...     filter_obj,
+            ...     group_by=[GKGUnnestField.THEMES],
+            ...     aggregations=[Aggregation(func=AggFunc.COUNT, alias="cnt")],
+            ...     limit=20,
+            ... )
+        """
+        return asyncio.run(
+            self.aggregate(
+                filter_obj,
+                group_by=group_by,
+                aggregations=aggregations,
+                order_by=order_by,
+                ascending=ascending,
+                limit=limit,
+            ),
+        )
+
+    async def estimate(
+        self,
+        filter_obj: GKGFilter,
+        *,
+        columns: Collection[str] | None = None,
+        limit: int | None = None,
+    ) -> QueryEstimate:
+        """Estimate the cost of a GKG query via a BigQuery dry run.
+
+        Performs a BigQuery dry run to determine how many bytes the query would
+        scan. No data is read and no charges are incurred.
+
+        Args:
+            filter_obj: GKG filter with date range and query parameters.
+            columns: Optional column names for projection (defaults to all).
+            limit: Maximum number of rows the query would return.
+
+        Returns:
+            QueryEstimate with estimated bytes and the query SQL.
+
+        Raises:
+            ConfigurationError: If BigQuery credentials are not configured.
+            BigQueryError: If column names are invalid or the dry run fails.
+
+        Example:
+            >>> estimate = await endpoint.estimate(filter_obj, limit=1000)
+            >>> print(f"Would scan {estimate.bytes_processed} bytes")
+            >>> print(estimate.query)
+        """
+        from py_gdelt.exceptions import ConfigurationError
+
+        bq: BigQuerySource | None = self._fetcher.bigquery_source
+        if bq is None:
+            msg = (
+                "Estimate queries require BigQuery credentials. "
+                "Please configure GDELT_BIGQUERY_PROJECT and optionally "
+                "GDELT_BIGQUERY_CREDENTIALS."
+            )
+            raise ConfigurationError(msg)
+
+        columns_list = list(columns) if columns is not None else None
+        return await bq.estimate_gkg(
+            filter_obj,
+            columns=columns_list,
+            limit=limit,
+        )
+
+    def estimate_sync(
+        self,
+        filter_obj: GKGFilter,
+        *,
+        columns: Collection[str] | None = None,
+        limit: int | None = None,
+    ) -> QueryEstimate:
+        """Synchronous wrapper for estimate().
+
+        Args:
+            filter_obj: GKG filter with date range and query parameters.
+            columns: Optional column names for projection (defaults to all).
+            limit: Maximum number of rows the query would return.
+
+        Returns:
+            QueryEstimate with estimated bytes and the query SQL.
+
+        Raises:
+            ConfigurationError: If BigQuery credentials are not configured.
+            BigQueryError: If column names are invalid or the dry run fails.
+            RuntimeError: If called from within an already running event loop.
+
+        Example:
+            >>> estimate = endpoint.estimate_sync(filter_obj, limit=1000)
+            >>> print(f"Would scan {estimate.bytes_processed} bytes")
+        """
+        return asyncio.run(
+            self.estimate(
+                filter_obj,
+                columns=columns,
+                limit=limit,
+            ),
+        )

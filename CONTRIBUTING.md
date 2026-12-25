@@ -35,7 +35,8 @@ Thank you for your interest in contributing to py-gdelt! This document provides 
 
 3. Run all checks locally:
    ```bash
-   make check  # Runs lint, typecheck, test, doc-coverage
+   make ci  # Runs lint, typecheck, and coverage tests
+   make doc-coverage  # Runs docstring coverage checks
    ```
 
 4. Commit your changes using conventional commits (see below)
