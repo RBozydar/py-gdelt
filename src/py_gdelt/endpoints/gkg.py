@@ -10,7 +10,6 @@ entities, locations, tone, and other metadata extracted via NLP.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -318,6 +317,8 @@ class GKGEndpoint(GKGAnalyticsMixin):
             ...     if count >= 1000:
             ...         break  # Stop after 1000 records
         """
+        from py_gdelt.sources.fetcher import closing_stream
+
         if limit == 0:
             return
 
@@ -329,32 +330,34 @@ class GKGEndpoint(GKGAnalyticsMixin):
         if columns is not None:
             fetch_kwargs["columns"] = columns
         # Use DataFetcher to fetch raw GKG records
-        async for raw_gkg in self._fetcher.fetch_gkg(filter_obj, **fetch_kwargs):
-            if columns is not None:
-                # Column projection: yield raw dict directly
-                yield raw_gkg  # type: ignore[misc]
-                count += 1
-                if limit is not None and count >= limit:
-                    return
-                continue
-
-            # Convert _RawGKG to GKGRecord at yield boundary
-            try:
-                record = GKGRecord.from_raw(raw_gkg)
-
-                # Apply client-side filtering (file source doesn't filter)
-                if not self._matches_filter(record, filter_obj):
+        raw_records = self._fetcher.fetch_gkg(filter_obj, **fetch_kwargs)
+        async with closing_stream(raw_records):
+            async for raw_gkg in raw_records:
+                if columns is not None:
+                    # Column projection: yield raw dict directly
+                    yield raw_gkg  # type: ignore[misc]
+                    count += 1
+                    if limit is not None and count >= limit:
+                        return
                     continue
 
-                yield record
-                count += 1
+                # Convert _RawGKG to GKGRecord at yield boundary
+                try:
+                    record = GKGRecord.from_raw(raw_gkg)
 
-                if limit is not None and count >= limit:
-                    return
-            except Exception as e:  # noqa: BLE001
-                # Error boundary: log conversion errors but continue processing other records
-                logger.warning("Failed to convert raw GKG record to GKGRecord: %s", e)
-                continue
+                    # Apply client-side filtering (file source doesn't filter)
+                    if not self._matches_filter(record, filter_obj):
+                        continue
+
+                    yield record
+                    count += 1
+
+                    if limit is not None and count >= limit:
+                        return
+                except Exception as e:  # noqa: BLE001
+                    # Error boundary: log conversion errors but continue processing other records
+                    logger.warning("Failed to convert raw GKG record to GKGRecord: %s", e)
+                    continue
 
     def query_sync(
         self,
@@ -366,8 +369,7 @@ class GKGEndpoint(GKGAnalyticsMixin):
     ) -> FetchResult[GKGRecord]:
         """Synchronous wrapper for query().
 
-        This is a convenience method for synchronous code that internally uses
-        asyncio.run() to execute the async query() method.
+        Run query() on the session loop or a temporary standalone loop.
 
         Args:
             filter_obj: GKG filter with date range and query parameters
@@ -399,8 +401,8 @@ class GKGEndpoint(GKGAnalyticsMixin):
             >>> for record in result:
             ...     print(record.record_id)
         """
-        return asyncio.run(
-            self.query(filter_obj, use_bigquery=use_bigquery, columns=columns, limit=limit)
+        return self._run_sync(
+            self.query, filter_obj, use_bigquery=use_bigquery, columns=columns, limit=limit
         )
 
     def stream_sync(
@@ -416,8 +418,7 @@ class GKGEndpoint(GKGAnalyticsMixin):
         This method provides a synchronous iterator interface over async streaming.
         It internally manages the event loop and yields records one at a time.
 
-        Note: This creates a new event loop for each iteration, which has some overhead.
-        For better performance, use the async stream() method directly if possible.
+        Synchronous clients reuse their session loop for the whole stream.
 
         Args:
             filter_obj: GKG filter with date range and query parameters
@@ -426,9 +427,8 @@ class GKGEndpoint(GKGAnalyticsMixin):
                 When specified, raw dicts are yielded instead of GKGRecord models.
             limit: Maximum number of records to yield (None for unlimited)
 
-        Returns:
-            Iterator of GKGRecord instances (or raw dicts when ``columns``
-            is specified)
+        Yields:
+            GKGRecord: Individual records, or projected dictionaries with ``columns``.
 
         Raises:
             RateLimitError: If rate limited and fallback not available/enabled
@@ -450,27 +450,9 @@ class GKGEndpoint(GKGAnalyticsMixin):
             ...     if record.has_quotations:
             ...         print(f"  {len(record.quotations)} quotations found")
         """
-
-        async def _async_generator() -> AsyncIterator[GKGRecord]:
-            """Internal async generator for sync wrapper."""
-            async for record in self.stream(
-                filter_obj, use_bigquery=use_bigquery, columns=columns, limit=limit
-            ):
-                yield record
-
-        # Run async generator and yield results synchronously
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            async_gen = _async_generator()
-            while True:
-                try:
-                    record = loop.run_until_complete(async_gen.__anext__())
-                    yield record
-                except StopAsyncIteration:
-                    break
-        finally:
-            loop.close()
+        yield from self._stream_sync(
+            self.stream(filter_obj, use_bigquery=use_bigquery, columns=columns, limit=limit)
+        )
 
     async def aggregate(
         self,
@@ -577,15 +559,14 @@ class GKGEndpoint(GKGAnalyticsMixin):
             ...     limit=20,
             ... )
         """
-        return asyncio.run(
-            self.aggregate(
-                filter_obj,
-                group_by=group_by,
-                aggregations=aggregations,
-                order_by=order_by,
-                ascending=ascending,
-                limit=limit,
-            ),
+        return self._run_sync(
+            self.aggregate,
+            filter_obj,
+            group_by=group_by,
+            aggregations=aggregations,
+            order_by=order_by,
+            ascending=ascending,
+            limit=limit,
         )
 
     async def estimate(
@@ -661,10 +642,4 @@ class GKGEndpoint(GKGAnalyticsMixin):
             >>> estimate = endpoint.estimate_sync(filter_obj, limit=1000)
             >>> print(f"Would scan {estimate.bytes_processed} bytes")
         """
-        return asyncio.run(
-            self.estimate(
-                filter_obj,
-                columns=columns,
-                limit=limit,
-            ),
-        )
+        return self._run_sync(self.estimate, filter_obj, columns=columns, limit=limit)

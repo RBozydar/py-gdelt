@@ -26,10 +26,10 @@ Example:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING
 
+from py_gdelt._sync import SyncEndpoint
 from py_gdelt.config import GDELTSettings
 from py_gdelt.models.common import FetchResult
 from py_gdelt.models.ngrams import NGramRecord
@@ -48,7 +48,7 @@ __all__ = ["NGramsEndpoint"]
 logger = logging.getLogger(__name__)
 
 
-class NGramsEndpoint:
+class NGramsEndpoint(SyncEndpoint):
     """Endpoint for querying GDELT NGrams 3.0 data.
 
     Provides access to GDELT's NGrams dataset, which tracks word and phrase
@@ -260,7 +260,7 @@ class NGramsEndpoint:
     def query_sync(self, filter_obj: NGramsFilter) -> FetchResult[NGramRecord]:
         """Synchronous wrapper for query().
 
-        Runs the async query() method in a new event loop. This is a convenience
+        Runs the async query() method on the session loop or a temporary standalone loop. This is a convenience
         method for synchronous code, but async methods are preferred when possible.
 
         Args:
@@ -282,7 +282,7 @@ class NGramsEndpoint:
             >>> result = endpoint.query_sync(filter_obj)
             >>> print(f"Found {len(result)} records")
         """
-        return asyncio.run(self.query(filter_obj))
+        return self._run_sync(self.query, filter_obj)
 
     def stream_sync(self, filter_obj: NGramsFilter) -> Iterator[NGramRecord]:
         """Synchronous wrapper for stream().
@@ -306,8 +306,7 @@ class NGramsEndpoint:
         Note:
             This method cannot be called from within an async context (e.g., inside
             an async function or running event loop). Doing so will raise RuntimeError.
-            Use the async stream() method instead. This method creates its own event
-            loop internally.
+            Use the async stream() method instead.
 
         Example:
             >>> filter_obj = NGramsFilter(
@@ -317,32 +316,4 @@ class NGramsEndpoint:
             >>> for record in endpoint.stream_sync(filter_obj):
             ...     print(f"{record.ngram}: {record.url}")
         """
-        # Manual event loop management is required for async generators.
-        # Unlike query_sync() which uses asyncio.run() for a single coroutine,
-        # stream_sync() must iterate through an async generator step-by-step.
-        # asyncio.run() cannot handle async generators - it expects a coroutine
-        # that returns a value, not one that yields multiple values.
-
-        # Check if we're already in an async context - this would cause issues
-        try:
-            asyncio.get_running_loop()
-            has_running_loop = True
-        except RuntimeError:
-            has_running_loop = False
-
-        if has_running_loop:
-            msg = "stream_sync() cannot be called from a running event loop. Use stream() instead."
-            raise RuntimeError(msg)
-
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            async_gen = self.stream(filter_obj)
-            while True:
-                try:
-                    record = loop.run_until_complete(async_gen.__anext__())
-                    yield record
-                except StopAsyncIteration:
-                    break
-        finally:
-            loop.close()
+        yield from self._stream_sync(self.stream(filter_obj))

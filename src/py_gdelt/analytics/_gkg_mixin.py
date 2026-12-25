@@ -7,9 +7,9 @@ to add analytics methods alongside existing ``query()``, ``stream()``, and
 
 from __future__ import annotations
 
-import asyncio
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from py_gdelt._sync import SyncEndpoint
 from py_gdelt.sources.aggregation import AggFunc, Aggregation, AggregationResult, GKGUnnestField
 
 
@@ -50,7 +50,7 @@ def _require_bigquery(self: _HasFetcher) -> BigQuerySource:
     return bq
 
 
-class GKGAnalyticsMixin:
+class GKGAnalyticsMixin(SyncEndpoint):
     """Analytics methods for the GKG table.
 
     Provides prebuilt BigQuery analytics methods. Composed into
@@ -58,8 +58,10 @@ class GKGAnalyticsMixin:
     inheritance.
     """
 
+    _fetcher: DataFetcher
+
     async def aggregate_themes(
-        self: _HasFetcher,
+        self,
         filter_obj: GKGFilter,
         *,
         top_n: int = 50,
@@ -92,7 +94,7 @@ class GKGAnalyticsMixin:
         )
 
     async def approx_top(
-        self: _HasFetcher,
+        self,
         filter_obj: GKGFilter,
         *,
         field: GKGUnnestField = GKGUnnestField.THEMES,
@@ -151,9 +153,7 @@ class GKGAnalyticsMixin:
             BigQueryError: If the query fails.
             RuntimeError: If called from within an already running event loop.
         """
-        return asyncio.run(
-            self.aggregate_themes(filter_obj, top_n=top_n),  # type: ignore[misc]
-        )
+        return self._run_sync(self.aggregate_themes, filter_obj, top_n=top_n)
 
     def approx_top_sync(
         self,
@@ -178,6 +178,4 @@ class GKGAnalyticsMixin:
             ValueError: If n is out of range (1-1000).
             RuntimeError: If called from within an already running event loop.
         """
-        return asyncio.run(
-            self.approx_top(filter_obj, field=field, n=n),  # type: ignore[misc]
-        )
+        return self._run_sync(self.approx_top, filter_obj, field=field, n=n)

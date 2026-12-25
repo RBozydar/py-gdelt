@@ -14,7 +14,7 @@ This page describes the high-level architecture of gdelt-py and how it manages m
 │  └─────────┘ └─────────┘ └─────────┘ └─────────┘ └───────────┘ │
 │  ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌─────────┐ ┌───────────┐ │
 │  │ events  │ │mentions │ │   gkg   │ │ ngrams  │ │  lookups  │ │
-│  │(Multi)  │ │ (Multi) │ │ (Multi) │ │ (Multi) │ │ (Bundled) │ │
+│  │ (Both)  │ │  (BQ)   │ │ (Both)  │ │ (Files) │ │ (Bundled) │ │
 │  └─────────┘ └─────────┘ └─────────┘ └─────────┘ └───────────┘ │
 └─────────────────────────────────────────────────────────────────┘
                               │
@@ -29,65 +29,55 @@ This page describes the high-level architecture of gdelt-py and how it manages m
 
 ### Endpoint Types
 
-The library provides two categories of endpoints:
+The client creates endpoints on first access. Each endpoint uses the sources listed below.
 
-**API-Only Endpoints** (top row):
+| Endpoint | Data source |
+| --- | --- |
+| `doc`, `geo`, `context`, `tv`, `tv_ai` | Each uses its own REST API. See [current availability](user-guide/rest-apis.md). |
+| `events`, `gkg` | Raw files by default, with optional BigQuery access |
+| `mentions` | BigQuery for event lookups. Use `FileSource` for bulk files. |
+| `ngrams` | Raw files |
+| `lookups` | Bundled reference data |
 
-- `doc` - Article fulltext search (DOC 2.0 API)
-- `geo` - Geographic visualizations (GEO 2.0 API)
-- `context` - Sentence-level search (Context 2.0 API)
-- `tv` - Television caption search (TV 2.0 API)
-- `tv_ai` - Visual TV search (TV AI 2.0 API)
+## Client lifetime
 
-These endpoints only access GDELT REST APIs and have no fallback options.
+Use `async with GDELTClient()` in an application that already has an event loop. In a synchronous program, `with GDELTClient()` owns a single loop for that session. Calls such as `query_sync()`, `stream_sync()` and `trend_sync()` borrow it, so pooled connections stay on the loop that opened them. Separate clients own separate loops.
 
-**Multi-Source Endpoints** (bottom row):
-
-- `events` - Event records (Files + BigQuery)
-- `mentions` - Article mentions of events (Files + BigQuery)
-- `gkg` - Global Knowledge Graph records (Files + BigQuery)
-- `ngrams` - Web NGrams 3.0 (Files + BigQuery)
-- `lookups` - Reference data (bundled with library)
-
-These endpoints can switch between raw files and BigQuery for resilience.
-
-## Multi-Source Endpoints
-
-For Events, Mentions, GKG, and NGrams, the library implements intelligent source selection:
-
-```
-┌─────────────────────────────────────────┐
-│            EventsEndpoint               │
-├─────────────────────────────────────────┤
-│  query(filter, source="auto")           │
-│                                         │
-│  source="auto" logic:                   │
-│  1. Try raw files (free, fast)          │
-│  2. On failure/429 → BigQuery fallback  │
-│  3. Large historical → prefer BigQuery  │
-└─────────────────────────────────────────┘
-```
-
-### Source Selection
+Use an iterator inside its client session. If you stop early and keep a reference to the iterator, close it explicitly to release resources promptly.
 
 ```python
-# Auto mode (default) - intelligent source selection
-events = await client.events.query(filter)
+from contextlib import closing
+from datetime import date
+from py_gdelt import GDELTClient
+from py_gdelt.filters import DateRange, EventFilter
 
-# Explicit file source
-events = await client.events.query(filter, source="files")
-
-# Explicit BigQuery source
-events = await client.events.query(filter, source="bigquery")
+events = EventFilter(date_range=DateRange(start=date(2024, 1, 1)))
+with GDELTClient() as client:
+    with closing(client.events.stream_sync(events)) as rows:
+        first = next(rows, None)
+    sample = client.events.query_sync(events, limit=10)
 ```
 
-### Fallback Behavior
+On exit, the client closes its own transport and discards cached endpoints. A caller-supplied HTTP client remains the caller's responsibility. A standalone endpoint without a client session uses a temporary loop for each synchronous operation.
 
-When `source="auto"` (default):
+## Events and GKG source selection
 
-1. **Primary**: Raw files are tried first (free, no authentication required)
-2. **Fallback**: On rate limiting (HTTP 429) or errors, automatically switches to BigQuery
-3. **Large queries**: For historical queries spanning many days, BigQuery may be preferred
+File queries use an inclusive range of UTC publication dates. Request BigQuery explicitly with `use_bigquery=True`. A long date range alone never selects BigQuery.
+
+```python
+# Use files first. The endpoint stops after ten matches.
+events = await client.events.query(event_filter, limit=10)
+
+# Select columns in BigQuery. The result contains dictionaries.
+rows = await client.events.query(
+    event_filter,
+    use_bigquery=True,
+    columns=["GLOBALEVENTID", "EventCode"],
+    limit=10,
+)
+```
+
+When a file request fails before the file source yields a row, the fetcher can retry through a configured BigQuery project. BigQuery charges may apply. After the first row, the default policy raises the error so the client never replays a partially consumed stream. To restrict queries to files, set `fallback_to_bigquery=False` and leave `use_bigquery` at its default.
 
 ### Configuration
 
@@ -102,8 +92,7 @@ settings = GDELTSettings(
 )
 
 async with GDELTClient(settings=settings) as client:
-    # Will fallback to BigQuery if files fail
-    events = await client.events.query(filter)
+    events = await client.events.query(event_filter, limit=10)
 ```
 
 ## Analytics Layer
@@ -136,12 +125,9 @@ Analytics methods are implemented as **mixins** (`EventsAnalyticsMixin`, `GKGAna
 
 1. User creates a filter object (e.g., `EventFilter`)
 2. User calls endpoint method (e.g., `client.events.query(filter)`)
-3. Endpoint determines optimal source based on:
-   - User preference (`source` parameter)
-   - Query time range
-   - Previous failures/rate limits
-4. Source adapter fetches and parses data
-5. Results are returned as Pydantic models
+3. The fetcher selects files or BigQuery using the options above.
+4. The source adapter fetches and parses data.
+5. The endpoint returns a `FetchResult` containing typed records or projected dictionaries.
 
 ### Streaming
 

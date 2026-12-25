@@ -11,10 +11,10 @@ yield boundary.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from py_gdelt._sync import SyncEndpoint
 from py_gdelt.models.common import FetchResult
 from py_gdelt.models.events import Mention
 
@@ -35,7 +35,7 @@ __all__ = ["MentionsEndpoint"]
 logger = logging.getLogger(__name__)
 
 
-class MentionsEndpoint:
+class MentionsEndpoint(SyncEndpoint):
     """Endpoint for querying GDELT Mentions data.
 
     Mentions track individual occurrences of events across different news sources.
@@ -280,7 +280,7 @@ class MentionsEndpoint:
         """Synchronous wrapper for query().
 
         This is a convenience method for synchronous code. It runs the async query()
-        method in a new event loop. For better performance, use the async version directly.
+        method on the session loop or a temporary standalone loop. For better performance, use the async version directly.
 
         Args:
             global_event_id: Global event ID to fetch mentions for (integer)
@@ -306,14 +306,13 @@ class MentionsEndpoint:
             >>> for mention in result:
             ...     print(mention.source_name)
         """
-        return asyncio.run(
-            self.query(
-                global_event_id=global_event_id,
-                filter_obj=filter_obj,
-                use_bigquery=use_bigquery,
-                columns=columns,
-                limit=limit,
-            ),
+        return self._run_sync(
+            self.query,
+            global_event_id=global_event_id,
+            filter_obj=filter_obj,
+            use_bigquery=use_bigquery,
+            columns=columns,
+            limit=limit,
         )
 
     def stream_sync(
@@ -331,8 +330,7 @@ class MentionsEndpoint:
         It internally manages the event loop and yields mentions one at a time,
         providing true streaming behavior with memory efficiency.
 
-        Note: This creates a new event loop for each iteration, which has some overhead.
-        For better performance, use the async stream() method directly if possible.
+        Synchronous clients reuse their session loop for the whole stream.
 
         Args:
             global_event_id: Global event ID to fetch mentions for (integer)
@@ -342,9 +340,8 @@ class MentionsEndpoint:
                 When specified, raw dicts are yielded instead of Mention models.
             limit: Maximum number of mentions to yield (None for unlimited)
 
-        Returns:
-            Iterator of individual Mention records (or raw dicts when ``columns``
-            is specified)
+        Yields:
+            Mention: Individual records, or projected dictionaries with ``columns``.
 
         Raises:
             ConfigurationError: If BigQuery not configured but required
@@ -358,31 +355,15 @@ class MentionsEndpoint:
             >>> for mention in endpoint.stream_sync(123456789, filter_obj):
             ...     print(mention.source_name)
         """
-
-        async def _async_generator() -> AsyncIterator[Mention]:
-            """Internal async generator for sync wrapper."""
-            async for mention in self.stream(
+        yield from self._stream_sync(
+            self.stream(
                 global_event_id=global_event_id,
                 filter_obj=filter_obj,
                 use_bigquery=use_bigquery,
                 columns=columns,
                 limit=limit,
-            ):
-                yield mention
-
-        # Run async generator and yield results synchronously
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            async_gen = _async_generator()
-            while True:
-                try:
-                    mention = loop.run_until_complete(async_gen.__anext__())
-                    yield mention
-                except StopAsyncIteration:
-                    break
-        finally:
-            loop.close()
+            )
+        )
 
     async def estimate(
         self,
@@ -461,11 +442,6 @@ class MentionsEndpoint:
             >>> estimate = endpoint.estimate_sync(123456789, limit=1000)
             >>> print(f"Would scan {estimate.bytes_processed} bytes")
         """
-        return asyncio.run(
-            self.estimate(
-                global_event_id,
-                columns=columns,
-                date_range=date_range,
-                limit=limit,
-            ),
+        return self._run_sync(
+            self.estimate, global_event_id, columns=columns, date_range=date_range, limit=limit
         )

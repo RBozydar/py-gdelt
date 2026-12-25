@@ -7,11 +7,11 @@ to add analytics methods alongside existing ``query()``, ``stream()``, and
 
 from __future__ import annotations
 
-import asyncio
 import datetime as dt
 import math
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from py_gdelt._sync import SyncEndpoint
 from py_gdelt.analytics.results import (
     ComparisonResult,
     DyadResult,
@@ -103,7 +103,7 @@ def _require_bigquery(self: _HasFetcher) -> BigQuerySource:
     return bq
 
 
-class EventsAnalyticsMixin:
+class EventsAnalyticsMixin(SyncEndpoint):
     """Analytics methods for the Events table.
 
     Provides prebuilt BigQuery analytics methods. Composed into
@@ -111,10 +111,12 @@ class EventsAnalyticsMixin:
     inheritance.
     """
 
+    _fetcher: DataFetcher
+
     # ── Async analytics methods ────────────────────────────────────────
 
     async def time_series(
-        self: _HasFetcher,
+        self,
         filter_obj: EventFilter,
         *,
         granularity: TimeGranularity = TimeGranularity.DAY,
@@ -166,7 +168,7 @@ class EventsAnalyticsMixin:
         )
 
     async def extremes(
-        self: _HasFetcher,
+        self,
         filter_obj: EventFilter,
         *,
         criterion: str = "GoldsteinScale",
@@ -223,7 +225,7 @@ class EventsAnalyticsMixin:
         )
 
     async def compare(
-        self: _HasFetcher,
+        self,
         filter_obj: EventFilter,
         *,
         compare_by: str,
@@ -280,7 +282,7 @@ class EventsAnalyticsMixin:
         )
 
     async def trend(
-        self: _HasFetcher,
+        self,
         filter_obj: EventFilter,
         *,
         metric: EventMetric = EventMetric.AVG_GOLDSTEIN,
@@ -348,7 +350,7 @@ class EventsAnalyticsMixin:
         )
 
     async def dyad_analysis(
-        self: _HasFetcher,
+        self,
         filter_obj: EventFilter,
         *,
         actor_a: str,
@@ -413,7 +415,7 @@ class EventsAnalyticsMixin:
         )
 
     async def top_n_per_group(
-        self: _HasFetcher,
+        self,
         filter_obj: EventFilter,
         *,
         partition_by: str,
@@ -469,7 +471,7 @@ class EventsAnalyticsMixin:
     # ── Sync wrappers ──────────────────────────────────────────────────
 
     def time_series_sync(
-        self: _HasFetcher,
+        self,
         filter_obj: EventFilter,
         *,
         granularity: TimeGranularity = TimeGranularity.DAY,
@@ -495,18 +497,17 @@ class EventsAnalyticsMixin:
             ValueError: If moving_average_window is not None and less than 2.
             RuntimeError: If called from within an already running event loop.
         """
-        return asyncio.run(  # type: ignore[no-any-return]
-            self.time_series(  # type: ignore[attr-defined]
-                filter_obj,
-                granularity=granularity,
-                metrics=metrics,
-                moving_average_window=moving_average_window,
-                limit=limit,
-            ),
+        return self._run_sync(
+            self.time_series,
+            filter_obj,
+            granularity=granularity,
+            metrics=metrics,
+            moving_average_window=moving_average_window,
+            limit=limit,
         )
 
     def extremes_sync(
-        self: _HasFetcher,
+        self,
         filter_obj: EventFilter,
         *,
         criterion: str = "GoldsteinScale",
@@ -529,17 +530,16 @@ class EventsAnalyticsMixin:
             BigQueryError: If the query fails.
             RuntimeError: If called from within an already running event loop.
         """
-        return asyncio.run(  # type: ignore[no-any-return]
-            self.extremes(  # type: ignore[attr-defined]
-                filter_obj,
-                criterion=criterion,
-                most_negative=most_negative,
-                most_positive=most_positive,
-            ),
+        return self._run_sync(
+            self.extremes,
+            filter_obj,
+            criterion=criterion,
+            most_negative=most_negative,
+            most_positive=most_positive,
         )
 
     def compare_sync(
-        self: _HasFetcher,
+        self,
         filter_obj: EventFilter,
         *,
         compare_by: str,
@@ -566,18 +566,17 @@ class EventsAnalyticsMixin:
                 contains duplicates.
             RuntimeError: If called from within an already running event loop.
         """
-        return asyncio.run(  # type: ignore[no-any-return]
-            self.compare(  # type: ignore[attr-defined]
-                filter_obj,
-                compare_by=compare_by,
-                values=values,
-                metric=metric,
-                granularity=granularity,
-            ),
+        return self._run_sync(
+            self.compare,
+            filter_obj,
+            compare_by=compare_by,
+            values=values,
+            metric=metric,
+            granularity=granularity,
         )
 
     def trend_sync(
-        self: _HasFetcher,
+        self,
         filter_obj: EventFilter,
         *,
         metric: EventMetric = EventMetric.AVG_GOLDSTEIN,
@@ -599,16 +598,10 @@ class EventsAnalyticsMixin:
             ValueError: If there are fewer than 2 data points for regression.
             RuntimeError: If called from within an already running event loop.
         """
-        return asyncio.run(  # type: ignore[no-any-return]
-            self.trend(  # type: ignore[attr-defined]
-                filter_obj,
-                metric=metric,
-                granularity=granularity,
-            ),
-        )
+        return self._run_sync(self.trend, filter_obj, metric=metric, granularity=granularity)
 
     def dyad_analysis_sync(
-        self: _HasFetcher,
+        self,
         filter_obj: EventFilter,
         *,
         actor_a: str,
@@ -633,18 +626,17 @@ class EventsAnalyticsMixin:
             BigQueryError: If the query fails.
             RuntimeError: If called from within an already running event loop.
         """
-        return asyncio.run(  # type: ignore[no-any-return]
-            self.dyad_analysis(  # type: ignore[attr-defined]
-                filter_obj,
-                actor_a=actor_a,
-                actor_b=actor_b,
-                granularity=granularity,
-                metrics=metrics,
-            ),
+        return self._run_sync(
+            self.dyad_analysis,
+            filter_obj,
+            actor_a=actor_a,
+            actor_b=actor_b,
+            granularity=granularity,
+            metrics=metrics,
         )
 
     def top_n_per_group_sync(
-        self: _HasFetcher,
+        self,
         filter_obj: EventFilter,
         *,
         partition_by: str,
@@ -669,12 +661,11 @@ class EventsAnalyticsMixin:
             BigQueryError: If the query fails.
             RuntimeError: If called from within an already running event loop.
         """
-        return asyncio.run(  # type: ignore[no-any-return]
-            self.top_n_per_group(  # type: ignore[attr-defined]
-                filter_obj,
-                partition_by=partition_by,
-                order_by=order_by,
-                n=n,
-                ascending=ascending,
-            ),
+        return self._run_sync(
+            self.top_n_per_group,
+            filter_obj,
+            partition_by=partition_by,
+            order_by=order_by,
+            n=n,
+            ascending=ascending,
         )

@@ -52,11 +52,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import ExitStack
+from contextvars import copy_context
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from py_gdelt._sync import require_sync_context
 from py_gdelt.config import GDELTSettings
 from py_gdelt.endpoints import (
     ContextEndpoint,
@@ -84,6 +87,7 @@ from py_gdelt.sources.files import FileSource
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from py_gdelt._sync import StreamContexts
     from py_gdelt.sources.bigquery import BigQuerySource
 
 
@@ -162,6 +166,8 @@ class GDELTClient:
         self._owns_sources = True
 
         # Lifecycle state
+        self._sync_runner: asyncio.Runner | None = None
+        self._sync_streams: StreamContexts = {}
         self._initialized = False
 
     async def _initialize(self) -> None:
@@ -284,7 +290,7 @@ class GDELTClient:
         """Sync context manager entry.
 
         This provides synchronous (blocking) access to the client for use in
-        non-async code. It uses asyncio.run() internally to manage the event loop.
+        non-async code. One event loop serves the whole synchronous session.
 
         Important Limitations:
             - MUST be called from outside any existing async context/event loop.
@@ -309,13 +315,23 @@ class GDELTClient:
             ...     with GDELTClient() as client:  # RuntimeError!
             ...         pass
         """
-        asyncio.run(self._initialize())
+        require_sync_context()
+        if self._initialized or self._sync_runner is not None:
+            msg = "GDELTClient already has an active session"
+            raise RuntimeError(msg)
+        runner = asyncio.Runner(loop_factory=asyncio.new_event_loop)
+        try:
+            runner.run(self._initialize(), context=copy_context())
+        except BaseException:
+            runner.close()
+            raise
+        self._sync_runner = runner
         return self
 
     def __exit__(self, *args: Any) -> None:
         """Sync context manager exit.
 
-        Cleans up all owned resources. Uses asyncio.run() internally.
+        Clean up all owned resources on the session loop, then close it.
 
         Args:
             *args: Exception info (unused, but required by protocol).
@@ -323,7 +339,17 @@ class GDELTClient:
         Raises:
             RuntimeError: If called from within an already running event loop.
         """
-        asyncio.run(self._cleanup())
+        require_sync_context()
+        runner, self._sync_runner = self._sync_runner, None
+        if runner is not None:
+            with ExitStack() as cleanup:
+                cleanup.callback(runner.close)
+                cleanup.callback(runner.run, self._cleanup(), context=copy_context())
+                # Runner.close() alone loses generator-local ContextVar tokens.
+                # Close streams in their own contexts before the HTTP transport.
+                for stream, context in self._sync_streams.items():
+                    cleanup.callback(runner.run, stream.aclose(), context=context)
+                self._sync_streams.clear()
 
     def _active_http_client(self) -> httpx.AsyncClient:
         """Check that the current session can serve REST requests.
@@ -365,7 +391,7 @@ class GDELTClient:
             file_source=self._file_source,
             bigquery_source=self._bigquery_source,
             fallback_enabled=self.settings.fallback_to_bigquery,
-        )
+        ).bind_runner(self._sync_runner, self._sync_streams)
 
     @cached_property
     def mentions(self) -> MentionsEndpoint:
@@ -391,7 +417,7 @@ class GDELTClient:
             file_source=self._file_source,
             bigquery_source=self._bigquery_source,
             fallback_enabled=self.settings.fallback_to_bigquery,
-        )
+        ).bind_runner(self._sync_runner, self._sync_streams)
 
     @cached_property
     def gkg(self) -> GKGEndpoint:
@@ -420,7 +446,7 @@ class GDELTClient:
             file_source=self._file_source,
             bigquery_source=self._bigquery_source,
             fallback_enabled=self.settings.fallback_to_bigquery,
-        )
+        ).bind_runner(self._sync_runner, self._sync_streams)
 
     @cached_property
     def ngrams(self) -> NGramsEndpoint:
@@ -448,7 +474,7 @@ class GDELTClient:
         return NGramsEndpoint(
             settings=self.settings,
             file_source=self._file_source,
-        )
+        ).bind_runner(self._sync_runner, self._sync_streams)
 
     @cached_property
     def tv_ngrams(self) -> TVNGramsEndpoint:
@@ -476,7 +502,7 @@ class GDELTClient:
         return TVNGramsEndpoint(
             settings=self.settings,
             file_source=self._file_source,
-        )
+        ).bind_runner(self._sync_runner, self._sync_streams)
 
     @cached_property
     def radio_ngrams(self) -> RadioNGramsEndpoint:
@@ -504,7 +530,7 @@ class GDELTClient:
         return RadioNGramsEndpoint(
             settings=self.settings,
             file_source=self._file_source,
-        )
+        ).bind_runner(self._sync_runner, self._sync_streams)
 
     @cached_property
     def vgkg(self) -> VGKGEndpoint:
@@ -532,7 +558,7 @@ class GDELTClient:
         return VGKGEndpoint(
             settings=self.settings,
             file_source=self._file_source,
-        )
+        ).bind_runner(self._sync_runner, self._sync_streams)
 
     @cached_property
     def tv_gkg(self) -> TVGKGEndpoint:
@@ -560,7 +586,7 @@ class GDELTClient:
         return TVGKGEndpoint(
             settings=self.settings,
             file_source=self._file_source,
-        )
+        ).bind_runner(self._sync_runner, self._sync_streams)
 
     @cached_property
     def graphs(self) -> GraphEndpoint:
