@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.14](https://github.com/rbw-apps/py-gdelt/compare/gdelt-py-v0.1.13...gdelt-py-v0.1.14) (2026-12-26)
+
+
+### Features
+
+* integrate dev analytics, Parquet export and full-day file queries ([76f5034](https://github.com/rbw-apps/py-gdelt/commit/76f5034576664f7f4e1173ca550bb904394c1103))
+* integrate file query fixes, BigQuery analytics and Parquet export ([242391c](https://github.com/rbw-apps/py-gdelt/commit/242391c4d021b5f3203c0b856274f1e0013ae291))
+
+
+### Bug Fixes
+
+* align live GDELT responses and prevent silent record loss ([a863037](https://github.com/rbw-apps/py-gdelt/commit/a863037b21fb9a8e8226ad564c5554035eab86cb))
+* align live GDELT responses and prevent silent record loss ([0274b26](https://github.com/rbw-apps/py-gdelt/commit/0274b26acdd21cae98b43531ae67c203811fd589))
+* **deps:** patch vulnerable dependencies and check unlocked MCP installs ([40fc8da](https://github.com/rbw-apps/py-gdelt/commit/40fc8da77f805a1e647fb1b2996ccbc742920179))
+* **deps:** update vulnerable packages and verify the MCP wheel extra ([622bb70](https://github.com/rbw-apps/py-gdelt/commit/622bb70f3d02daf71cca1752fdf52627624856c4))
+* reuse one event loop per synchronous GDELT client session ([d6f3a2a](https://github.com/rbw-apps/py-gdelt/commit/d6f3a2aebb89af838b5bd19652da48d55f5d75da))
+* share the synchronous client loop and drain file streams on close ([ee8ea46](https://github.com/rbw-apps/py-gdelt/commit/ee8ea46e3395a7ee7d16548ce46de99e6deac1be))
+* surface download outages and correct analytics and Parquet edge cases ([1498efd](https://github.com/rbw-apps/py-gdelt/commit/1498efd13d4f3c0aff18815786988f1d511785fe))
+
 ## [0.1.13](https://github.com/RBozydar/py-gdelt/compare/gdelt-py-v0.1.12...gdelt-py-v0.1.13) (2026-09-25)
 
 
