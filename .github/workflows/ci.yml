@@ -14,10 +14,10 @@ concurrency:
 jobs:
   lint:
     name: Lint (Ruff)
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: useblacksmith/checkout@v1
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -45,10 +45,10 @@ jobs:
 
   typecheck:
     name: Type Check (MyPy)
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: useblacksmith/checkout@v1
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -85,12 +85,12 @@ jobs:
 
   doc-coverage:
     name: Documentation Coverage
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       coverage: ${{ steps.interrogate.outputs.coverage }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: useblacksmith/checkout@v1
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -127,7 +127,7 @@ jobs:
 
   test:
     name: Test (Python ${{ matrix.python-version }})
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     strategy:
       fail-fast: false
       matrix:
@@ -135,7 +135,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: useblacksmith/checkout@v1
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -181,10 +181,10 @@ jobs:
 
   minimal-install:
     name: Minimal Install Import Smoke
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: useblacksmith/checkout@v1
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -258,7 +258,7 @@ jobs:
   # Summary job that depends on all checks
   ci-success:
     name: All CI Checks Passed
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     needs: [lint, typecheck, doc-coverage, test, minimal-install]
     if: always()
     steps:
