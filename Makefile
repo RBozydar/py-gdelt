@@ -1,4 +1,4 @@
-.PHONY: help fmt lint typecheck test coverage doc-coverage ci verify install clean commit bump-version changelog integration integration-schema-drift integration-bigquery integration-new-datasets
+.PHONY: help fmt lint typecheck test coverage doc-coverage ci verify install clean commit bump-version changelog integration integration-schema-drift integration-bigquery integration-bigquery-dry-run integration-new-datasets
 
 help:  ## Show this help message
 	@echo "Available targets:"
@@ -67,7 +67,11 @@ integration:  ## Run all integration tests (requires network)
 integration-schema-drift:  ## Run schema drift detection tests
 	uv run pytest tests/integration/test_schema_drift.py -v
 
-integration-bigquery:  ## Run BigQuery integration tests (requires GDELT_BIGQUERY_PROJECT)
+integration-bigquery-dry-run:  ## Validate SQL against live BigQuery tables without running queries
+	@test -n "$$GDELT_BIGQUERY_PROJECT" || { echo "Set GDELT_BIGQUERY_PROJECT to your Google Cloud project ID" >&2; exit 1; }
+	uv run --locked pytest tests/integration/test_bigquery.py::TestBigQueryDryRun -m integration --no-showlocals
+
+integration-bigquery:  ## Run potentially billable BigQuery tests (requires GDELT_BIGQUERY_PROJECT)
 	uv run pytest tests/integration/test_bigquery.py -v
 
 integration-new-datasets:  ## Run schema discovery tests for new datasets (VGKG, TV-GKG, TV NGrams, Radio NGrams)
