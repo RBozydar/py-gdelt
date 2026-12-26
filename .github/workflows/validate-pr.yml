@@ -7,7 +7,7 @@ on:
 jobs:
   validate-pr-title:
     name: Validate PR Title
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - name: Check PR title
         uses: amannn/action-semantic-pull-request@v6
